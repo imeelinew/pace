@@ -16,10 +16,15 @@ import (
 )
 
 const (
-	narrowBreakpoint = 80
-	sidebarWidth     = 28
-	mouseScrollLines = 2 // matches lazygit gui.scrollHeight default for smooth scrolling
-	flashDuration    = 2200 * time.Millisecond
+	narrowBreakpoint      = 80
+	minSidebarWidth       = 28
+	maxSidebarWidth       = 38
+	wideDivider           = "  │  "
+	wideDividerWidth      = 5
+	maxVisibleDoneTracks  = 3
+	shownRecentDoneTracks = 2
+	mouseScrollLines      = 2 // matches lazygit gui.scrollHeight default for smooth scrolling
+	flashDuration         = 2200 * time.Millisecond
 )
 
 type stateReloadMsg struct {
@@ -56,6 +61,8 @@ type model struct {
 	scroll            int
 	sidebarScroll     int
 	draggingScrollbar bool
+	projectExpanded   map[string]bool
+	completedExpanded map[string]bool
 	mode              followMode
 	lastSeq           int64
 	flashSeq          int64
@@ -174,8 +181,14 @@ var (
 				Bold(true).
 				Foreground(colorAccent)
 
+	styleSidebarActive = lipgloss.NewStyle().
+				Foreground(colorPrimary)
+
 	styleSidebarItem = lipgloss.NewStyle().
 				Foreground(colorSecondary)
+
+	styleSidebarDone = lipgloss.NewStyle().
+				Foreground(colorMuted)
 )
 
 func envTarget() string {
@@ -313,6 +326,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.state.LastEvent != nil && m.state.LastEvent.Seq != m.lastSeq {
 			ev := m.state.LastEvent
 			m.lastSeq = ev.Seq
+			if m.projectExpanded != nil && ev.Project != "" {
+				delete(m.projectExpanded, ev.Project)
+			}
 
 			switch m.mode {
 			case followLocal:
@@ -441,6 +457,9 @@ func (m *model) stepProject(delta int) {
 		}
 		m.trackIdx = 0
 		m.scroll = 0
+		if m.projectExpanded != nil {
+			delete(m.projectExpanded, m.state.Projects[m.projectIdx].Name)
+		}
 		return
 	}
 	if len(m.state.Projects) <= 1 {
@@ -450,6 +469,12 @@ func (m *model) stepProject(delta int) {
 	m.projectIdx = (m.projectIdx + delta + len(m.state.Projects)) % len(m.state.Projects)
 	m.trackIdx = 0
 	m.scroll = 0
+	if m.projectExpanded != nil {
+		delete(m.projectExpanded, m.state.Projects[m.projectIdx].Name)
+	}
+	if vis, _ := m.visibleProjectTracks(m.projectIdx); len(vis) > 0 {
+		m.trackIdx = vis[0]
+	}
 }
 
 func (m *model) stepTrack(delta int) {
@@ -459,12 +484,34 @@ func (m *model) stepTrack(delta int) {
 	type pair struct{ p, t int }
 	var all []pair
 	cur := -1
+	wide := m.layoutMetrics().wide
 	for i, proj := range m.state.Projects {
-		for j := range proj.Tracks {
+		var trackIndices []int
+		if wide {
+			if !m.isProjectExpanded(i) {
+				continue
+			}
+			trackIndices, _ = m.visibleProjectTracks(i)
+		} else {
+			for j := range proj.Tracks {
+				trackIndices = append(trackIndices, j)
+			}
+		}
+		for _, j := range trackIndices {
 			if i == m.projectIdx && j == m.trackIdx {
 				cur = len(all)
 			}
 			all = append(all, pair{i, j})
+		}
+	}
+	if len(all) == 0 {
+		for i, proj := range m.state.Projects {
+			for j := range proj.Tracks {
+				if i == m.projectIdx && j == m.trackIdx {
+					cur = len(all)
+				}
+				all = append(all, pair{i, j})
+			}
 		}
 	}
 	if len(all) == 0 {
@@ -764,15 +811,15 @@ func (m model) renderWide(w, h int) string {
 	footer := styleFooter.Render(truncateVisual(footerText, innerW))
 
 	contentH := maxInt(5, h-4)
-	leftW := sidebarWidth
-	rightW := maxInt(30, innerW-leftW-3)
+	leftW := sidebarWidthFor(innerW)
+	rightW := maxInt(30, innerW-leftW-wideDividerWidth)
 
 	sidebarLines := m.renderSidebar(leftW, contentH)
 	sidebarBox := lipgloss.NewStyle().Width(leftW).Height(contentH).Render(sidebarLines)
 
 	vBarLines := make([]string, contentH)
 	for i := range vBarLines {
-		vBarLines[i] = styleDivider.Render(" │ ")
+		vBarLines[i] = styleDivider.Render(wideDivider)
 	}
 	vBar := strings.Join(vBarLines, "\n")
 
@@ -863,10 +910,126 @@ func (m model) renderTrackHeader(tr *store.Track, width int, showProjectPrefix b
 	return joinLeftRight(left, right, width)
 }
 
+type sidebarRowKind int
+
+const (
+	sidebarRowBlank sidebarRowKind = iota
+	sidebarRowProject
+	sidebarRowTrack
+	sidebarRowCompletedToggle
+	sidebarRowEmpty
+)
+
 type sidebarRow struct {
 	rendered   string
-	projectIdx int // -1 for blank separator
-	trackIdx   int // -1 for project header or empty placeholder
+	kind       sidebarRowKind
+	projectIdx int
+	trackIdx   int
+}
+
+func isTrackCompleted(tr store.Track) bool {
+	if len(tr.Todos) == 0 {
+		return false
+	}
+	_, _, _, done := tr.Counts()
+	return done == len(tr.Todos)
+}
+
+func (m model) isProjectExpanded(projIdx int) bool {
+	if m.state == nil || projIdx < 0 || projIdx >= len(m.state.Projects) {
+		return false
+	}
+	proj := m.state.Projects[projIdx]
+	if m.projectExpanded != nil {
+		if expanded, ok := m.projectExpanded[proj.Name]; ok {
+			return expanded
+		}
+	}
+	if projIdx == m.projectIdx {
+		return true
+	}
+	if bp, _, ok := m.resolveLocalBinding(); ok {
+		if bp == proj.Name {
+			return true
+		}
+	} else if proj.Name == store.TempProject {
+		return true
+	}
+	if len(proj.Tracks) == 0 {
+		return false
+	}
+	for _, tr := range proj.Tracks {
+		if !isTrackCompleted(tr) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m model) visibleProjectTracks(projIdx int) (visible []int, hiddenCompleted int) {
+	if m.state == nil || projIdx < 0 || projIdx >= len(m.state.Projects) {
+		return nil, 0
+	}
+	proj := m.state.Projects[projIdx]
+	var incomplete []int
+	var completed []int
+	for j, tr := range proj.Tracks {
+		if isTrackCompleted(tr) {
+			completed = append(completed, j)
+		} else {
+			incomplete = append(incomplete, j)
+		}
+	}
+
+	expandedCompleted := m.completedExpanded != nil && m.completedExpanded[proj.Name]
+	if expandedCompleted || len(completed) <= maxVisibleDoneTracks {
+		visible = append(visible, incomplete...)
+		visible = append(visible, completed...)
+		return visible, 0
+	}
+
+	// Pick the most recently updated completed tracks (tie-break by newer index).
+	ranked := append([]int(nil), completed...)
+	sort.Slice(ranked, func(a, b int) bool {
+		ta := proj.Tracks[ranked[a]].UpdatedAt
+		tb := proj.Tracks[ranked[b]].UpdatedAt
+		if ta != tb {
+			return ta > tb
+		}
+		return ranked[a] > ranked[b]
+	})
+
+	keep := make(map[int]bool, shownRecentDoneTracks+1)
+	for i := 0; i < minInt(shownRecentDoneTracks, len(ranked)); i++ {
+		keep[ranked[i]] = true
+	}
+	if projIdx == m.projectIdx && m.trackIdx >= 0 && m.trackIdx < len(proj.Tracks) && isTrackCompleted(proj.Tracks[m.trackIdx]) {
+		keep[m.trackIdx] = true
+	}
+
+	visible = append(visible, incomplete...)
+	for _, j := range completed {
+		if keep[j] {
+			visible = append(visible, j)
+		} else {
+			hiddenCompleted++
+		}
+	}
+	return visible, hiddenCompleted
+}
+
+func sidebarWidthFor(innerW int) int {
+	w := (innerW * 34) / 100
+	if w < minSidebarWidth {
+		w = minSidebarWidth
+	}
+	if w > maxSidebarWidth {
+		w = maxSidebarWidth
+	}
+	if innerW-w-wideDividerWidth < 30 {
+		w = maxInt(20, innerW-wideDividerWidth-30)
+	}
+	return w
 }
 
 func (m model) buildSidebarRows(width int) ([]sidebarRow, int) {
@@ -877,24 +1040,92 @@ func (m model) buildSidebarRows(width int) ([]sidebarRow, int) {
 	}
 	for i, proj := range m.state.Projects {
 		if i > 0 {
-			rows = append(rows, sidebarRow{rendered: "", projectIdx: -1, trackIdx: -1})
+			rows = append(rows, sidebarRow{rendered: "", kind: sidebarRowBlank, projectIdx: -1, trackIdx: -1})
+		}
+
+		expanded := m.isProjectExpanded(i)
+		caret := "▾ "
+		if !expanded {
+			caret = "▸ "
+		}
+
+		headerRight := ""
+		if !expanded && len(proj.Tracks) > 0 {
+			allDone := true
+			hasDoing := false
+			hasBlocked := false
+			for _, tr := range proj.Tracks {
+				doing, blocked, _, done := tr.Counts()
+				if doing > 0 {
+					hasDoing = true
+				}
+				if blocked > 0 {
+					hasBlocked = true
+				}
+				if len(tr.Todos) == 0 || done < len(tr.Todos) {
+					allDone = false
+				}
+			}
+			switch {
+			case hasDoing:
+				headerRight = styleFooter.Render(fmt.Sprintf("%d", len(proj.Tracks))) + " " + styleDoingBar.Render("●")
+			case hasBlocked:
+				headerRight = styleFooter.Render(fmt.Sprintf("%d", len(proj.Tracks))) + " " + styleBlockedBar.Render("▲")
+			case allDone:
+				headerRight = styleSidebarDone.Render(fmt.Sprintf("%d ✓", len(proj.Tracks)))
+			default:
+				headerRight = styleFooter.Render(fmt.Sprintf("%d", len(proj.Tracks)))
+			}
+		}
+
+		headerRightW := lipgloss.Width(headerRight)
+		headerGap := 2
+		if headerRightW == 0 {
+			headerGap = 0
+		}
+		headerName := truncateVisual(strings.ToUpper(proj.Name), maxInt(4, width-lipgloss.Width(caret)-headerRightW-headerGap))
+		headerLeft := styleSidebarProject.Render(caret + headerName)
+		headerLine := headerLeft
+		if headerRightW > 0 {
+			headerLine = joinLeftRight(headerLeft, headerRight, width)
+		}
+		if !expanded && i == m.projectIdx {
+			selectedLine = len(rows)
 		}
 		rows = append(rows, sidebarRow{
-			rendered:   styleSidebarProject.Render(truncateVisual(strings.ToUpper(proj.Name), width)),
+			rendered:   headerLine,
+			kind:       sidebarRowProject,
 			projectIdx: i,
 			trackIdx:   -1,
 		})
+
+		if !expanded {
+			continue
+		}
+
 		if len(proj.Tracks) == 0 {
 			rows = append(rows, sidebarRow{
 				rendered:   styleFooter.Render("  (empty)"),
+				kind:       sidebarRowEmpty,
 				projectIdx: i,
 				trackIdx:   -1,
 			})
 			continue
 		}
-		for j, tr := range proj.Tracks {
+
+		visibleIndices, hiddenCompleted := m.visibleProjectTracks(i)
+		totalCompleted := 0
+		for _, tr := range proj.Tracks {
+			if isTrackCompleted(tr) {
+				totalCompleted++
+			}
+		}
+
+		for _, j := range visibleIndices {
+			tr := proj.Tracks[j]
 			doing, blocked, _, done := tr.Counts()
 			total := len(tr.Todos)
+			allDone := total > 0 && done == total
 			selected := i == m.projectIdx && j == m.trackIdx
 
 			prefix := "  "
@@ -902,30 +1133,70 @@ func (m model) buildSidebarRows(width int) ([]sidebarRow, int) {
 				prefix = "▸ "
 				selectedLine = len(rows)
 			}
-			indicator := " "
-			if doing > 0 {
-				indicator = styleDoingBar.Render("●")
-			} else if blocked > 0 {
-				indicator = styleBlockedBar.Render("▲")
-			} else if total > 0 && done == total {
-				indicator = styleDoneBullet.Render("✓")
-			}
-			counter := styleFooter.Render(fmt.Sprintf("%d/%d", done, total))
-			right := counter + " " + indicator
-			rightW := lipgloss.Width(right)
 
-			nameBudget := maxInt(4, width-rightW-3)
+			var right string
+			switch {
+			case doing > 0:
+				right = styleFooter.Render(fmt.Sprintf("%d/%d", done, total)) + " " + styleDoingBar.Render("●")
+			case blocked > 0:
+				right = styleFooter.Render(fmt.Sprintf("%d/%d", done, total)) + " " + styleBlockedBar.Render("▲")
+			case allDone:
+				if selected {
+					right = styleDoneBullet.Render("✓")
+				} else {
+					right = styleSidebarDone.Render("✓")
+				}
+			case total > 0:
+				right = styleFooter.Render(fmt.Sprintf("%d/%d", done, total))
+			}
+
+			rightW := lipgloss.Width(right)
+			minGap := 2
+			if rightW == 0 {
+				minGap = 0
+			}
+			nameBudget := maxInt(4, width-lipgloss.Width(prefix)-rightW-minGap)
 			name := truncateVisual(tr.Name, nameBudget)
+
 			var left string
-			if selected {
+			switch {
+			case selected:
 				left = styleSidebarSelected.Render(prefix + name)
-			} else {
+			case doing > 0 || blocked > 0:
+				left = styleSidebarActive.Render(prefix + name)
+			case allDone:
+				left = styleSidebarDone.Render(prefix + name)
+			default:
 				left = styleSidebarItem.Render(prefix + name)
 			}
+
+			rendered := left
+			if rightW > 0 {
+				rendered = joinLeftRight(left, right, width)
+			}
 			rows = append(rows, sidebarRow{
-				rendered:   joinLeftRight(left, right, width),
+				rendered:   rendered,
+				kind:       sidebarRowTrack,
 				projectIdx: i,
 				trackIdx:   j,
+			})
+		}
+
+		if hiddenCompleted > 0 {
+			label := fmt.Sprintf("  ▸ %d completed", hiddenCompleted)
+			rows = append(rows, sidebarRow{
+				rendered:   styleSidebarDone.Render(truncateVisual(label, width)),
+				kind:       sidebarRowCompletedToggle,
+				projectIdx: i,
+				trackIdx:   -1,
+			})
+		} else if m.completedExpanded != nil && m.completedExpanded[proj.Name] && totalCompleted > maxVisibleDoneTracks {
+			label := "  ▾ hide completed"
+			rows = append(rows, sidebarRow{
+				rendered:   styleSidebarDone.Render(truncateVisual(label, width)),
+				kind:       sidebarRowCompletedToggle,
+				projectIdx: i,
+				trackIdx:   -1,
 			})
 		}
 	}
@@ -979,7 +1250,8 @@ func (m model) layoutMetrics() layoutBox {
 	if w >= narrowBreakpoint {
 		innerW := maxInt(60, w-2)
 		contentH := maxInt(5, h-4)
-		rightW := maxInt(30, innerW-sidebarWidth-3)
+		leftW := sidebarWidthFor(innerW)
+		rightW := maxInt(30, innerW-leftW-wideDividerWidth)
 		return layoutBox{
 			w:           w,
 			h:           h,
@@ -987,9 +1259,9 @@ func (m model) layoutMetrics() layoutBox {
 			innerW:      innerW,
 			contentH:    contentH,
 			sidebarX:    1,
-			sidebarW:    sidebarWidth,
+			sidebarW:    leftW,
 			sidebarTopY: 2,
-			listX:       1 + sidebarWidth + 3,
+			listX:       1 + leftW + wideDividerWidth,
 			listW:       rightW,
 			listTopY:    4,
 			listH:       maxInt(2, contentH-2),
@@ -1204,14 +1476,29 @@ func (m *model) handleMouse(msg tea.MouseMsg) {
 		idx := start + (msg.Y - box.sidebarTopY)
 		if idx >= 0 && idx < len(rows) {
 			row := rows[idx]
-			if row.projectIdx >= 0 {
-				if row.trackIdx >= 0 {
-					m.mode = followPinned
-					m.projectIdx = row.projectIdx
-					m.trackIdx = row.trackIdx
-					m.scroll = 0
-				} else {
-					m.selectProjectDefaultTrack(row.projectIdx)
+			switch row.kind {
+			case sidebarRowProject:
+				if row.projectIdx >= 0 && row.projectIdx < len(m.state.Projects) {
+					name := m.state.Projects[row.projectIdx].Name
+					if m.projectExpanded == nil {
+						m.projectExpanded = map[string]bool{}
+					}
+					m.projectExpanded[name] = !m.isProjectExpanded(row.projectIdx)
+					m.clampSidebarScroll()
+				}
+			case sidebarRowTrack:
+				m.mode = followPinned
+				m.projectIdx = row.projectIdx
+				m.trackIdx = row.trackIdx
+				m.scroll = 0
+			case sidebarRowCompletedToggle:
+				if row.projectIdx >= 0 && row.projectIdx < len(m.state.Projects) {
+					name := m.state.Projects[row.projectIdx].Name
+					if m.completedExpanded == nil {
+						m.completedExpanded = map[string]bool{}
+					}
+					m.completedExpanded[name] = !m.completedExpanded[name]
+					m.clampSidebarScroll()
 				}
 			}
 		}

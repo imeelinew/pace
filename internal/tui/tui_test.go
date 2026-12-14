@@ -398,3 +398,106 @@ func TestMouseClicksWideAndNarrowAndSidebarScroll(t *testing.T) {
 		t.Fatalf("expected sidebarScroll=%d after wheel down over sidebar, got %d", mouseScrollLines, m.sidebarScroll)
 	}
 }
+
+func TestSidebarAutoCollapseAndToggle(t *testing.T) {
+	s := store.NewEmptyState()
+	_, _ = s.AddTodos("pace", "init", []string{"[x] Done"}, false, false)
+	_, _ = s.BindDir("/tmp/repo-pace", "pace", "init")
+	_, _ = s.AddTodos("work", "miniapp", []string{"[!] Blocked task"}, false, false)
+	for i := 1; i <= 6; i++ {
+		_, _ = s.AddTodos("kit", fmt.Sprintf("old-%d", i), []string{"[x] Shipped"}, false, false)
+	}
+	// Make kit tracks have distinct timestamps so old-6 and old-5 are most recent
+	kitProj := s.FindProject("kit")
+	for i := range kitProj.Tracks {
+		kitProj.Tracks[i].UpdatedAt = int64(1000 + i*10)
+	}
+
+	m := model{
+		cwd:     "/tmp/repo-pace",
+		state:   s,
+		lastSeq: s.LastEvent.Seq,
+		width:   110,
+		height:  24,
+	}
+	m.initFollowTarget()
+
+	// pace (current/local) and work (has blocked track) are expanded; kit (all done, not selected) is auto-collapsed.
+	if !m.isProjectExpanded(0) || !m.isProjectExpanded(1) || m.isProjectExpanded(2) {
+		t.Fatalf("expected pace=expanded, work=expanded, kit=collapsed; got %v, %v, %v",
+			m.isProjectExpanded(0), m.isProjectExpanded(1), m.isProjectExpanded(2))
+	}
+	view := m.View()
+	if !strings.Contains(view, "▸ KIT") || !strings.Contains(view, "6 ✓") || strings.Contains(view, "old-1") {
+		t.Fatalf("expected collapsed KIT summary row without old-1:\n%s", view)
+	}
+
+	// Down arrow skips collapsed kit tracks (pace/init -> work/miniapp -> wraps back to pace/init).
+	nextM, _ := m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m = nextM.(model)
+	proj, tr := m.currentSelection()
+	if proj.Name != "work" || tr.Name != "miniapp" {
+		t.Fatalf("expected work/miniapp, got %s/%s", proj.Name, tr.Name)
+	}
+	nextM, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m = nextM.(model)
+	proj, tr = m.currentSelection()
+	if proj.Name != "pace" || tr.Name != "init" {
+		t.Fatalf("expected down to skip collapsed kit and wrap to pace/init, got %s/%s", proj.Name, tr.Name)
+	}
+
+	// Click "▸ KIT" header to expand it -> should show 2 recent completed tracks + "▸ 4 completed".
+	box := m.layoutMetrics()
+	rows, _ := m.buildSidebarRows(box.sidebarW)
+	kitHeaderRow := -1
+	for i, r := range rows {
+		if r.kind == sidebarRowProject && r.projectIdx == 2 {
+			kitHeaderRow = i
+			break
+		}
+	}
+	if kitHeaderRow < 0 {
+		t.Fatalf("could not find KIT header row")
+	}
+	nextM, _ = m.Update(tea.MouseMsg{X: box.sidebarX + 2, Y: box.sidebarTopY + kitHeaderRow, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	m = nextM.(model)
+	if !m.isProjectExpanded(2) {
+		t.Fatalf("expected clicking KIT header to expand KIT")
+	}
+	view = m.View()
+	if !strings.Contains(view, "old-6") || !strings.Contains(view, "old-5") || !strings.Contains(view, "4 completed") || strings.Contains(view, "old-1") {
+		t.Fatalf("expected 2 recent completed tracks + 4 completed toggle:\n%s", view)
+	}
+
+	// Click "▸ 4 completed" to reveal all 6 completed tracks.
+	rows, _ = m.buildSidebarRows(box.sidebarW)
+	toggleRow := -1
+	for i, r := range rows {
+		if r.kind == sidebarRowCompletedToggle && r.projectIdx == 2 {
+			toggleRow = i
+			break
+		}
+	}
+	if toggleRow < 0 {
+		t.Fatalf("could not find completed toggle row")
+	}
+	nextM, _ = m.Update(tea.MouseMsg{X: box.sidebarX + 4, Y: box.sidebarTopY + toggleRow, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	m = nextM.(model)
+	view = m.View()
+	if !strings.Contains(view, "old-1") || !strings.Contains(view, "hide completed") {
+		t.Fatalf("expected all completed tracks + hide completed toggle:\n%s", view)
+	}
+
+	// Click KIT header again to collapse it, then simulate new active agent event on KIT -> auto-expands!
+	nextM, _ = m.Update(tea.MouseMsg{X: box.sidebarX + 2, Y: box.sidebarTopY + kitHeaderRow, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	m = nextM.(model)
+	if m.isProjectExpanded(2) {
+		t.Fatalf("expected clicking KIT header to collapse KIT")
+	}
+	_, _ = s.AddTodos("kit", "new-feature", []string{"[~] Start work"}, true, false)
+	nextM, _ = m.Update(stateReloadMsg{state: s})
+	m = nextM.(model)
+	if !m.isProjectExpanded(2) {
+		t.Fatalf("expected active agent update on KIT to auto-expand KIT")
+	}
+}
