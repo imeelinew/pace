@@ -707,13 +707,7 @@ func (m model) renderEmpty(w, h int) string {
 	header := joinLeftRight(styleBrand.Render("PACE"), badge, w-2)
 	line := styleDivider.Render(strings.Repeat("─", maxInt(1, w-2)))
 
-	body := lipgloss.JoinVertical(
-		lipgloss.Center,
-		styleTrackTitle.Render("Waiting for agent updates..."),
-		"",
-		styleFooter.Render("Agent quick start:"),
-		styleTodoBullet.Render(`pace plan web/v1 --start --bind "First step"`),
-	)
+	body := styleFooter.Render("Waiting for agent updates...")
 	centered := lipgloss.Place(maxInt(1, w-2), maxInt(1, h-5), lipgloss.Center, lipgloss.Center, body)
 	footer := styleFooter.Render("q quit")
 
@@ -781,16 +775,7 @@ func (m model) renderNarrow(w, h int) string {
 }
 
 func (m model) renderTempEmptyBody(width int) string {
-	return lipgloss.JoinVertical(
-		lipgloss.Left,
-		styleFooter.Render(truncateVisual("No temp tasks yet.", width)),
-		"",
-		styleFooter.Render(truncateVisual("Quick temp task:", width)),
-		styleTodoBullet.Render(truncateVisual(`  pace plan "First step" --start`, width)),
-		"",
-		styleFooter.Render(truncateVisual("Or bind this repo:", width)),
-		styleTodoBullet.Render(truncateVisual(`  pace plan <proj>/<track> --bind "Step"`, width)),
-	)
+	return styleFooter.Render(truncateVisual("No temp tasks yet.", width))
 }
 
 func (m model) renderWide(w, h int) string {
