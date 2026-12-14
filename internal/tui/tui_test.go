@@ -244,11 +244,10 @@ func TestMouseWheelScrollAndClamping(t *testing.T) {
 	_, _ = s.AddTodos("kit", "paste-redesign", titles, false, false)
 
 	m := model{
-		state:       s,
-		envTarget:   "kit/paste-redesign",
-		showAllDone: true,
-		width:       100,
-		height:      16,
+		state:     s,
+		envTarget: "kit/paste-redesign",
+		width:     100,
+		height:    16,
 	}
 	m.initFollowTarget()
 
@@ -276,5 +275,126 @@ func TestMouseWheelScrollAndClamping(t *testing.T) {
 	m = nextM.(model)
 	if m.scroll != maxS-mouseScrollLines {
 		t.Fatalf("expected immediate scroll up to %d, got %d", maxS-mouseScrollLines, m.scroll)
+	}
+
+	// Scrollbar click & drag scrubbing
+	box := m.layoutMetrics()
+	scrollX := box.listX + box.listW - 1
+	nextM, _ = m.Update(tea.MouseMsg{X: scrollX, Y: box.listTopY, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	m = nextM.(model)
+	if !m.draggingScrollbar || m.scroll != 0 {
+		t.Fatalf("expected scrollbar press at top to scrub to 0 (dragging=%v, scroll=%d)", m.draggingScrollbar, m.scroll)
+	}
+	nextM, _ = m.Update(tea.MouseMsg{X: scrollX, Y: box.listTopY + box.listH - 1, Button: tea.MouseButtonLeft, Action: tea.MouseActionMotion})
+	m = nextM.(model)
+	if m.scroll != maxS {
+		t.Fatalf("expected scrollbar drag to bottom to scrub to %d, got %d", maxS, m.scroll)
+	}
+	nextM, _ = m.Update(tea.MouseMsg{X: scrollX, Y: box.listTopY + box.listH - 1, Button: tea.MouseButtonNone, Action: tea.MouseActionRelease})
+	m = nextM.(model)
+	if m.draggingScrollbar {
+		t.Fatalf("expected draggingScrollbar cleared on release")
+	}
+}
+
+func TestMouseClicksWideAndNarrowAndSidebarScroll(t *testing.T) {
+	s := store.NewEmptyState()
+	_, _ = s.AddTodos("web", "auth", []string{
+		"[~] Active",
+		"[x] D1", "[x] D2", "[x] D3", "[x] D4", "[x] D5", "[x] D6",
+	}, false, false)
+	_, _ = s.AddTodos("web", "billing", []string{"[~] Stripe"}, false, false)
+	_, _ = s.AddTodos("api", "v2", []string{"[~] GraphQL"}, false, false)
+	_, _ = s.BindDir("/tmp/repo-web", "web", "auth")
+
+	// Wide mode tests: all done items render without collapsing, sidebar click, badge click
+	m := model{
+		cwd:     "/tmp/repo-web",
+		state:   s,
+		lastSeq: s.LastEvent.Seq,
+		width:   100,
+		height:  24,
+	}
+	m.initFollowTarget()
+
+	view := m.View()
+	if !strings.Contains(view, "D1") || !strings.Contains(view, "D6") || strings.Contains(view, "earlier done") {
+		t.Fatalf("expected all completed items rendered without collapsing:\n%s", view)
+	}
+
+	// Click api/v2 in left sidebar
+	box := m.layoutMetrics()
+	rows, _ := m.buildSidebarRows(box.sidebarW)
+	apiTrackRow := -1
+	for i, r := range rows {
+		if r.projectIdx == 1 && r.trackIdx == 0 {
+			apiTrackRow = i
+			break
+		}
+	}
+	if apiTrackRow < 0 {
+		t.Fatalf("could not locate api/v2 row in sidebar")
+	}
+	nextM, _ := m.Update(tea.MouseMsg{X: box.sidebarX + 3, Y: box.sidebarTopY + apiTrackRow, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	m = nextM.(model)
+	proj, tr := m.currentSelection()
+	if m.mode != followPinned || proj.Name != "api" || tr.Name != "v2" {
+		t.Fatalf("expected sidebar click to select api/v2 (pinned), got %s/%s (%v)", proj.Name, tr.Name, m.mode)
+	}
+
+	// Click follow badge on top bar to return to LOCAL (web/auth)
+	nextM, _ = m.Update(tea.MouseMsg{X: 1 + box.innerW - 2, Y: 0, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	m = nextM.(model)
+	proj, tr = m.currentSelection()
+	if m.mode != followLocal || proj.Name != "web" || tr.Name != "auth" {
+		t.Fatalf("expected badge click to return to LOCAL web/auth, got %s/%s (%v)", proj.Name, tr.Name, m.mode)
+	}
+
+	// Narrow mode tests: project tab click & "other:" track click
+	m.width = 50
+	m.height = 18
+	box = m.layoutMetrics()
+	if box.wide || !box.hasOtherLine {
+		t.Fatalf("expected narrow layout with other tracks line, got %+v", box)
+	}
+
+	// Click "billing" in "other:" line
+	_, otherHits := m.buildOtherTracksLine(&s.Projects[0], &s.Projects[0].Tracks[0], box.innerW)
+	if len(otherHits) == 0 {
+		t.Fatalf("expected other track hit targets")
+	}
+	nextM, _ = m.Update(tea.MouseMsg{X: 1 + otherHits[0].startX + 1, Y: box.otherLineY, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	m = nextM.(model)
+	proj, tr = m.currentSelection()
+	if proj.Name != "web" || tr.Name != "billing" {
+		t.Fatalf("expected clicking other track to select web/billing, got %s/%s", proj.Name, tr.Name)
+	}
+
+	// Click "api" project tab on row 0
+	_, tabHits := m.buildProjectTabs(box.innerW)
+	if len(tabHits) < 2 {
+		t.Fatalf("expected >=2 project tab hits, got %+v", tabHits)
+	}
+	nextM, _ = m.Update(tea.MouseMsg{X: 1 + tabHits[1].startX + 1, Y: 0, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	m = nextM.(model)
+	proj, tr = m.currentSelection()
+	if proj.Name != "api" || tr.Name != "v2" {
+		t.Fatalf("expected clicking api tab to select api/v2, got %s/%s", proj.Name, tr.Name)
+	}
+
+	// Sidebar overflow scroll test in wide mode
+	for i := 1; i <= 12; i++ {
+		_, _ = s.AddTodos("api", fmt.Sprintf("track-%02d", i), []string{"Task"}, false, false)
+	}
+	m.width = 100
+	m.height = 12
+	box = m.layoutMetrics()
+	if m.sidebarMaxScroll() <= 0 {
+		t.Fatalf("expected overflowing sidebar")
+	}
+	nextM, _ = m.Update(tea.MouseMsg{X: box.sidebarX + 2, Y: box.sidebarTopY + 1, Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
+	m = nextM.(model)
+	if m.sidebarScroll != mouseScrollLines {
+		t.Fatalf("expected sidebarScroll=%d after wheel down over sidebar, got %d", mouseScrollLines, m.sidebarScroll)
 	}
 }

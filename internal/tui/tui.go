@@ -18,8 +18,6 @@ import (
 const (
 	narrowBreakpoint = 80
 	sidebarWidth     = 28
-	maxCompactDone   = 5
-	shownCompactDone = 3
 	mouseScrollLines = 2 // matches lazygit gui.scrollHeight default for smooth scrolling
 	flashDuration    = 2200 * time.Millisecond
 )
@@ -44,25 +42,26 @@ const (
 )
 
 type model struct {
-	store       *store.Store
-	watcher     *fsnotify.Watcher
-	watchCh     chan struct{}
-	cwd         string
-	envTarget   string
-	state       *store.State
-	loadErr     error
-	width       int
-	height      int
-	projectIdx  int
-	trackIdx    int
-	scroll      int
-	mode        followMode
-	showAllDone bool
-	lastSeq     int64
-	flashSeq    int64
-	flashTodoID int
-	flashAction string
-	flashActive bool
+	store             *store.Store
+	watcher           *fsnotify.Watcher
+	watchCh           chan struct{}
+	cwd               string
+	envTarget         string
+	state             *store.State
+	loadErr           error
+	width             int
+	height            int
+	projectIdx        int
+	trackIdx          int
+	scroll            int
+	sidebarScroll     int
+	draggingScrollbar bool
+	mode              followMode
+	lastSeq           int64
+	flashSeq          int64
+	flashTodoID       int
+	flashAction       string
+	flashActive       bool
 }
 
 var (
@@ -235,7 +234,12 @@ func Run(st *store.Store) error {
 	}
 	m.initFollowTarget()
 
-	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion())
+	p := tea.NewProgram(
+		m,
+		tea.WithAltScreen(),
+		tea.WithMouseCellMotion(),
+		tea.WithFPS(120),
+	)
 	_, runErr := p.Run()
 	if watcher != nil {
 		_ = watcher.Close()
@@ -271,6 +275,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		m.clampScroll()
+		m.ensureSidebarSelectedVisible()
 		return m, nil
 
 	case watchEventMsg:
@@ -381,6 +386,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.clampSelection()
 		m.clampScroll()
+		m.ensureSidebarSelectedVisible()
 		return m, tea.Batch(cmds...)
 
 	case flashClearMsg:
@@ -390,12 +396,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.MouseMsg:
-		switch msg.Button {
-		case tea.MouseButtonWheelUp:
-			m.scrollBy(-mouseScrollLines)
-		case tea.MouseButtonWheelDown:
-			m.scrollBy(mouseScrollLines)
-		}
+		m.handleMouse(msg)
 		return m, nil
 
 	case tea.KeyMsg:
@@ -404,22 +405,23 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		case "f":
 			m.toggleFollowMode()
-			return m, nil
-		case "c":
-			m.showAllDone = !m.showAllDone
-			m.scroll = 0
+			m.ensureSidebarSelectedVisible()
 			return m, nil
 		case "up":
 			m.stepTrack(-1)
+			m.ensureSidebarSelectedVisible()
 			return m, nil
 		case "down":
 			m.stepTrack(1)
+			m.ensureSidebarSelectedVisible()
 			return m, nil
 		case "tab":
 			m.stepProject(1)
+			m.ensureSidebarSelectedVisible()
 			return m, nil
 		case "shift+tab":
 			m.stepProject(-1)
+			m.ensureSidebarSelectedVisible()
 			return m, nil
 		}
 	}
@@ -663,7 +665,7 @@ func (m model) renderEmpty(w, h int) string {
 		styleTrackTitle.Render("Waiting for agent updates..."),
 		"",
 		styleFooter.Render("Agent quick start:"),
-		styleTodoBullet.Render(`pace plan kit/v1 --start --bind "First step"`),
+		styleTodoBullet.Render(`pace plan web/v1 --start --bind "First step"`),
 	)
 	centered := lipgloss.Place(maxInt(1, w-2), maxInt(1, h-5), lipgloss.Center, lipgloss.Center, body)
 	footer := styleFooter.Render("q quit")
@@ -704,7 +706,7 @@ func (m model) renderNarrow(w, h int) string {
 	}
 
 	otherLine := m.renderOtherTracksLine(proj, tr, innerW)
-	keyHints := truncateVisual("↑↓ track · tab proj · f follow · c done · q quit", innerW)
+	keyHints := truncateVisual("↑↓ track · tab proj · f follow · q quit", innerW)
 	footer := styleFooter.Render(keyHints)
 
 	reserved := 5
@@ -717,9 +719,9 @@ func (m model) renderNarrow(w, h int) string {
 	if tr != nil {
 		body = m.renderTodoList(proj.Name, tr, innerW, bodyHeight, true)
 	} else if proj != nil {
-		body = styleFooter.Render("(empty)")
+		body = lipgloss.NewStyle().Height(bodyHeight).Render(styleFooter.Render("(empty)"))
 	} else {
-		body = m.renderTempEmptyBody(innerW)
+		body = lipgloss.NewStyle().Height(bodyHeight).Render(m.renderTempEmptyBody(innerW))
 	}
 
 	parts := []string{topBar, sep, trackHeader, "", body}
@@ -757,7 +759,7 @@ func (m model) renderWide(w, h int) string {
 	topBar := joinLeftRight(title, m.followBadge(), innerW)
 	topSep := styleDivider.Render(strings.Repeat("─", innerW))
 
-	footerText := "↑↓ track · tab project · f follow · c toggle done · q quit"
+	footerText := "↑↓ track · tab project · f follow · q quit"
 	bottomSep := styleDivider.Render(strings.Repeat("─", innerW))
 	footer := styleFooter.Render(truncateVisual(footerText, innerW))
 
@@ -795,8 +797,15 @@ func (m model) renderWide(w, h int) string {
 	)
 }
 
-func (m model) renderProjectTabs(maxW int) string {
+type tabHit struct {
+	projectIdx int
+	startX     int
+	endX       int
+}
+
+func (m model) buildProjectTabs(maxW int) (string, []tabHit) {
 	var parts []string
+	var hits []tabHit
 	used := 0
 	for i, proj := range m.state.Projects {
 		var rendered string
@@ -809,10 +818,24 @@ func (m model) renderProjectTabs(maxW int) string {
 		if used > 0 && used+rw+1 > maxW {
 			break
 		}
+		startX := used
+		if used > 0 {
+			startX = used
+		}
+		hits = append(hits, tabHit{
+			projectIdx: i,
+			startX:     startX,
+			endX:       startX + rw,
+		})
 		parts = append(parts, rendered)
 		used += rw + 1
 	}
-	return strings.Join(parts, " ")
+	return strings.Join(parts, " "), hits
+}
+
+func (m model) renderProjectTabs(maxW int) string {
+	s, _ := m.buildProjectTabs(maxW)
+	return s
 }
 
 func (m model) renderTrackHeader(tr *store.Track, width int, showProjectPrefix bool, projectName string) string {
@@ -840,16 +863,33 @@ func (m model) renderTrackHeader(tr *store.Track, width int, showProjectPrefix b
 	return joinLeftRight(left, right, width)
 }
 
-func (m model) renderSidebar(width, height int) string {
-	var lines []string
+type sidebarRow struct {
+	rendered   string
+	projectIdx int // -1 for blank separator
+	trackIdx   int // -1 for project header or empty placeholder
+}
+
+func (m model) buildSidebarRows(width int) ([]sidebarRow, int) {
+	var rows []sidebarRow
 	selectedLine := -1
+	if m.state == nil {
+		return rows, selectedLine
+	}
 	for i, proj := range m.state.Projects {
 		if i > 0 {
-			lines = append(lines, "")
+			rows = append(rows, sidebarRow{rendered: "", projectIdx: -1, trackIdx: -1})
 		}
-		lines = append(lines, styleSidebarProject.Render(truncateVisual(strings.ToUpper(proj.Name), width)))
+		rows = append(rows, sidebarRow{
+			rendered:   styleSidebarProject.Render(truncateVisual(strings.ToUpper(proj.Name), width)),
+			projectIdx: i,
+			trackIdx:   -1,
+		})
 		if len(proj.Tracks) == 0 {
-			lines = append(lines, styleFooter.Render("  (empty)"))
+			rows = append(rows, sidebarRow{
+				rendered:   styleFooter.Render("  (empty)"),
+				projectIdx: i,
+				trackIdx:   -1,
+			})
 			continue
 		}
 		for j, tr := range proj.Tracks {
@@ -860,7 +900,7 @@ func (m model) renderSidebar(width, height int) string {
 			prefix := "  "
 			if selected {
 				prefix = "▸ "
-				selectedLine = len(lines)
+				selectedLine = len(rows)
 			}
 			indicator := " "
 			if doing > 0 {
@@ -882,23 +922,52 @@ func (m model) renderSidebar(width, height int) string {
 			} else {
 				left = styleSidebarItem.Render(prefix + name)
 			}
-			lines = append(lines, joinLeftRight(left, right, width))
+			rows = append(rows, sidebarRow{
+				rendered:   joinLeftRight(left, right, width),
+				projectIdx: i,
+				trackIdx:   j,
+			})
 		}
 	}
-	if len(lines) > height {
-		start := 0
-		if selectedLine >= height {
-			start = selectedLine - height + 1
-			if start+height > len(lines) {
-				start = len(lines) - height
-			}
-		}
-		lines = lines[start : start+height]
+	return rows, selectedLine
+}
+
+func (m model) renderSidebar(width, height int) string {
+	rows, _ := m.buildSidebarRows(width)
+	start := m.sidebarScroll
+	maxS := maxInt(0, len(rows)-height)
+	if start > maxS {
+		start = maxS
+	}
+	if start < 0 {
+		start = 0
+	}
+	end := minInt(len(rows), start+height)
+	lines := make([]string, 0, end-start)
+	for _, r := range rows[start:end] {
+		lines = append(lines, r.rendered)
 	}
 	return strings.Join(lines, "\n")
 }
 
-func (m model) viewportMetrics() (listW, listH int, compact bool) {
+type layoutBox struct {
+	w, h         int
+	wide         bool
+	innerW       int
+	contentH     int
+	sidebarX     int
+	sidebarW     int
+	sidebarTopY  int
+	listX        int
+	listW        int
+	listTopY     int
+	listH        int
+	otherLineY   int
+	hasOtherLine bool
+	compact      bool
+}
+
+func (m model) layoutMetrics() layoutBox {
 	w := m.width
 	h := m.height
 	if w <= 0 {
@@ -911,15 +980,273 @@ func (m model) viewportMetrics() (listW, listH int, compact bool) {
 		innerW := maxInt(60, w-2)
 		contentH := maxInt(5, h-4)
 		rightW := maxInt(30, innerW-sidebarWidth-3)
-		return rightW, maxInt(2, contentH-2), false
+		return layoutBox{
+			w:           w,
+			h:           h,
+			wide:        true,
+			innerW:      innerW,
+			contentH:    contentH,
+			sidebarX:    1,
+			sidebarW:    sidebarWidth,
+			sidebarTopY: 2,
+			listX:       1 + sidebarWidth + 3,
+			listW:       rightW,
+			listTopY:    4,
+			listH:       maxInt(2, contentH-2),
+			otherLineY:  -1,
+			compact:     false,
+		}
 	}
 	innerW := maxInt(20, w-2)
 	proj, tr := m.currentSelection()
+	otherLine := m.renderOtherTracksLine(proj, tr, innerW)
+	hasOther := otherLine != ""
 	reserved := 5
-	if m.renderOtherTracksLine(proj, tr, innerW) != "" {
+	if hasOther {
 		reserved++
 	}
-	return innerW, maxInt(3, h-reserved), true
+	listH := maxInt(3, h-reserved)
+	otherY := -1
+	if hasOther {
+		otherY = 4 + listH
+	}
+	return layoutBox{
+		w:            w,
+		h:            h,
+		wide:         false,
+		innerW:       innerW,
+		listX:        1,
+		listW:        innerW,
+		listTopY:     4,
+		listH:        listH,
+		otherLineY:   otherY,
+		hasOtherLine: hasOther,
+		compact:      true,
+	}
+}
+
+func (m model) viewportMetrics() (listW, listH int, compact bool) {
+	box := m.layoutMetrics()
+	return box.listW, box.listH, box.compact
+}
+
+func (m model) sidebarMaxScroll() int {
+	box := m.layoutMetrics()
+	if !box.wide || m.state == nil || len(m.state.Projects) == 0 {
+		return 0
+	}
+	rows, _ := m.buildSidebarRows(box.sidebarW)
+	return maxInt(0, len(rows)-box.contentH)
+}
+
+func (m *model) clampSidebarScroll() {
+	maxS := m.sidebarMaxScroll()
+	if m.sidebarScroll > maxS {
+		m.sidebarScroll = maxS
+	}
+	if m.sidebarScroll < 0 {
+		m.sidebarScroll = 0
+	}
+}
+
+func (m *model) scrollSidebarBy(delta int) {
+	m.sidebarScroll += delta
+	m.clampSidebarScroll()
+}
+
+func (m *model) ensureSidebarSelectedVisible() {
+	box := m.layoutMetrics()
+	if !box.wide || m.state == nil || len(m.state.Projects) == 0 {
+		m.sidebarScroll = 0
+		return
+	}
+	rows, selectedLine := m.buildSidebarRows(box.sidebarW)
+	if selectedLine >= 0 {
+		if selectedLine < m.sidebarScroll {
+			m.sidebarScroll = selectedLine
+		} else if selectedLine >= m.sidebarScroll+box.contentH {
+			m.sidebarScroll = selectedLine - box.contentH + 1
+		}
+	}
+	maxS := maxInt(0, len(rows)-box.contentH)
+	if m.sidebarScroll > maxS {
+		m.sidebarScroll = maxS
+	}
+	if m.sidebarScroll < 0 {
+		m.sidebarScroll = 0
+	}
+}
+
+func (m *model) scrubScrollbarTo(mouseY int, box layoutBox) {
+	maxS := m.maxScroll()
+	if maxS <= 0 || box.listH <= 1 {
+		m.scroll = 0
+		return
+	}
+	relY := mouseY - box.listTopY
+	if relY < 0 {
+		relY = 0
+	}
+	if relY >= box.listH {
+		relY = box.listH - 1
+	}
+	m.scroll = (relY * maxS) / (box.listH - 1)
+	m.clampScroll()
+}
+
+func (m *model) selectProjectDefaultTrack(projIdx int) {
+	if m.state == nil || projIdx < 0 || projIdx >= len(m.state.Projects) {
+		return
+	}
+	m.mode = followPinned
+	m.projectIdx = projIdx
+	m.trackIdx = 0
+	proj := m.state.Projects[projIdx]
+	if def := m.state.DefaultTrackForProject(proj.Name); def != "" {
+		for j, tr := range proj.Tracks {
+			if tr.Name == def {
+				m.trackIdx = j
+				break
+			}
+		}
+	}
+	m.scroll = 0
+}
+
+func (m *model) handleMouse(msg tea.MouseMsg) {
+	if m.state == nil || len(m.state.Projects) == 0 {
+		if msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionPress && msg.Y == 0 {
+			box := m.layoutMetrics()
+			badgeW := lipgloss.Width(m.followBadge())
+			if msg.X >= 1+box.innerW-badgeW && msg.X < 1+box.innerW {
+				m.toggleFollowMode()
+			}
+		}
+		return
+	}
+
+	box := m.layoutMetrics()
+
+	// Wheel / trackpad scrolling (lazygit-style 2-line step, immediate clamping, zero overscroll debt).
+	switch msg.Button {
+	case tea.MouseButtonWheelUp:
+		if box.wide &&
+			msg.X >= box.sidebarX && msg.X < box.sidebarX+box.sidebarW &&
+			msg.Y >= box.sidebarTopY && msg.Y < box.sidebarTopY+box.contentH &&
+			m.sidebarMaxScroll() > 0 {
+			m.scrollSidebarBy(-mouseScrollLines)
+			return
+		}
+		m.scrollBy(-mouseScrollLines)
+		return
+	case tea.MouseButtonWheelDown:
+		if box.wide &&
+			msg.X >= box.sidebarX && msg.X < box.sidebarX+box.sidebarW &&
+			msg.Y >= box.sidebarTopY && msg.Y < box.sidebarTopY+box.contentH &&
+			m.sidebarMaxScroll() > 0 {
+			m.scrollSidebarBy(mouseScrollLines)
+			return
+		}
+		m.scrollBy(mouseScrollLines)
+		return
+	}
+
+	if msg.Action == tea.MouseActionRelease {
+		m.draggingScrollbar = false
+		return
+	}
+
+	if msg.Action == tea.MouseActionMotion && m.draggingScrollbar {
+		m.scrubScrollbarTo(msg.Y, box)
+		return
+	}
+
+	if msg.Button != tea.MouseButtonLeft || msg.Action != tea.MouseActionPress {
+		return
+	}
+	m.draggingScrollbar = false
+
+	// Top bar clicks: follow badge & narrow project tabs.
+	if msg.Y == 0 {
+		badgeW := lipgloss.Width(m.followBadge())
+		badgeStartX := 1 + box.innerW - badgeW
+		if msg.X >= badgeStartX && msg.X < 1+box.innerW {
+			m.toggleFollowMode()
+			m.ensureSidebarSelectedVisible()
+			return
+		}
+		if !box.wide {
+			tabsBudget := maxInt(8, box.innerW-badgeW-1)
+			_, hits := m.buildProjectTabs(tabsBudget)
+			for _, h := range hits {
+				if msg.X >= 1+h.startX && msg.X < 1+h.endX {
+					m.selectProjectDefaultTrack(h.projectIdx)
+					return
+				}
+			}
+		}
+		return
+	}
+
+	// Wide layout sidebar clicks.
+	if box.wide &&
+		msg.X >= box.sidebarX && msg.X < box.sidebarX+box.sidebarW &&
+		msg.Y >= box.sidebarTopY && msg.Y < box.sidebarTopY+box.contentH {
+		rows, _ := m.buildSidebarRows(box.sidebarW)
+		start := m.sidebarScroll
+		maxS := maxInt(0, len(rows)-box.contentH)
+		if start > maxS {
+			start = maxS
+		}
+		if start < 0 {
+			start = 0
+		}
+		idx := start + (msg.Y - box.sidebarTopY)
+		if idx >= 0 && idx < len(rows) {
+			row := rows[idx]
+			if row.projectIdx >= 0 {
+				if row.trackIdx >= 0 {
+					m.mode = followPinned
+					m.projectIdx = row.projectIdx
+					m.trackIdx = row.trackIdx
+					m.scroll = 0
+				} else {
+					m.selectProjectDefaultTrack(row.projectIdx)
+				}
+			}
+		}
+		return
+	}
+
+	// Narrow layout "other:" tracks bar clicks.
+	if !box.wide && box.hasOtherLine && msg.Y == box.otherLineY {
+		proj, tr := m.currentSelection()
+		_, hits := m.buildOtherTracksLine(proj, tr, box.innerW)
+		for _, h := range hits {
+			if msg.X >= 1+h.startX && msg.X < 1+h.endX {
+				m.mode = followPinned
+				m.trackIdx = h.trackIdx
+				m.scroll = 0
+				return
+			}
+		}
+		return
+	}
+
+	// Main task list clicks: scrollbar scrubbing.
+	if msg.X >= box.listX && msg.X < box.listX+box.listW &&
+		msg.Y >= box.listTopY && msg.Y < box.listTopY+box.listH {
+		proj, tr := m.currentSelection()
+		if proj == nil || tr == nil || len(tr.Todos) == 0 {
+			return
+		}
+		lines := m.buildTodoLines(proj.Name, tr, box.listW, box.compact)
+		showScrollbar := len(lines) > box.listH && box.listW > 12
+		if showScrollbar && msg.X >= box.listX+box.listW-2 {
+			m.draggingScrollbar = true
+			m.scrubScrollbarTo(msg.Y, box)
+		}
+	}
 }
 
 func (m model) maxScroll() int {
@@ -1023,18 +1350,8 @@ func (m model) buildTodoLines(projectName string, tr *store.Track, width int, co
 
 		sort.Slice(doneItems, func(i, j int) bool { return doneItems[i].ID > doneItems[j].ID })
 
-		visible := doneItems
-		hidden := 0
-		if !m.showAllDone && len(doneItems) > maxCompactDone {
-			visible = doneItems[:shownCompactDone]
-			hidden = len(doneItems) - shownCompactDone
-		}
-
-		for _, td := range visible {
+		for _, td := range doneItems {
 			lines = append(lines, renderDoneItem(td, width, isFlashed(td.ID))...)
-		}
-		if hidden > 0 {
-			lines = append(lines, styleFooter.Render(fmt.Sprintf("  +%d earlier done (press c)", hidden)))
 		}
 	}
 	return lines
@@ -1218,23 +1535,55 @@ func renderDoneItem(td store.Todo, width int, flashed bool) []string {
 	return []string{left}
 }
 
-func (m model) renderOtherTracksLine(proj *store.Project, active *store.Track, width int) string {
+type otherTrackHit struct {
+	trackIdx int
+	startX   int
+	endX     int
+}
+
+func (m model) buildOtherTracksLine(proj *store.Project, active *store.Track, width int) (string, []otherTrackHit) {
 	if proj == nil || len(proj.Tracks) <= 1 {
-		return ""
+		return "", nil
 	}
+	const prefix = "other: "
+	const sep = " · "
+	prefixW := lipgloss.Width(prefix)
+	sepW := lipgloss.Width(sep)
+
 	var items []string
-	for _, tr := range proj.Tracks {
+	var hits []otherTrackHit
+	x := prefixW
+	for j, tr := range proj.Tracks {
 		if active != nil && tr.Name == active.Name {
 			continue
 		}
 		_, _, _, done := tr.Counts()
-		items = append(items, fmt.Sprintf("%s %d/%d", tr.Name, done, len(tr.Todos)))
+		label := fmt.Sprintf("%s %d/%d", tr.Name, done, len(tr.Todos))
+		lw := lipgloss.Width(label)
+		if len(items) > 0 {
+			x += sepW
+		}
+		if x < width {
+			endX := minInt(width, x+lw)
+			hits = append(hits, otherTrackHit{
+				trackIdx: j,
+				startX:   x,
+				endX:     endX,
+			})
+		}
+		x += lw
+		items = append(items, label)
 	}
 	if len(items) == 0 {
-		return ""
+		return "", nil
 	}
-	line := "other: " + strings.Join(items, " · ")
-	return styleFooter.Render(truncateVisual(line, width))
+	line := prefix + strings.Join(items, sep)
+	return styleFooter.Render(truncateVisual(line, width)), hits
+}
+
+func (m model) renderOtherTracksLine(proj *store.Project, active *store.Track, width int) string {
+	s, _ := m.buildOtherTracksLine(proj, active, width)
+	return s
 }
 
 func renderProgressBar(done, total, width int) string {

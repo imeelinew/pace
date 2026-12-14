@@ -76,15 +76,15 @@ Run `pace` with no arguments to open the read-only live HUD. It adapts automatic
 - `● TEMP` — Used when the current directory has no local binding. Follows only the `temp` project and ignores updates from other repos; automatically upgrades to `● LOCAL` once `--bind` is run in this directory.
 - `○ PINNED` — Fixed on a manually browsed project/track.
 
-### Keys
+### Keys & Mouse
 
-| Key | Action |
+| Input | Action |
 | --- | --- |
 | `↑` / `↓` | Switch track (crosses project boundaries) |
 | `tab` / `shift+tab` | Switch project |
-| mouse wheel | Scroll task list (2 lines per wheel tick) |
+| Trackpad / mouse wheel | Smooth scroll task list or overflowing sidebar (2 lines per tick, lazygit-style) |
+| Left click | Select sidebar track/project, narrow project tab or `other:` track, toggle follow badge, or drag scrollbar |
 | `f` | Toggle follow (`LOCAL` / `TEMP`) vs `PINNED` |
-| `c` | Expand or collapse completed items |
 | `q` / `ctrl+c` | Quit |
 
 ## MCP Server
