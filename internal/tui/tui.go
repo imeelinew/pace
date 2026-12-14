@@ -104,8 +104,11 @@ var (
 			Bold(true).
 			Foreground(colorFlash)
 
-	styleFollowOff = lipgloss.NewStyle().
-			Foreground(colorMuted)
+	styleBackCurrent = lipgloss.NewStyle().
+				Bold(true).
+				Foreground(colorAccent).
+				Background(colorAccentBg).
+				Padding(0, 1)
 
 	styleDivider = lipgloss.NewStyle().
 			Foreground(colorBorder)
@@ -193,7 +196,8 @@ var (
 
 	styleSidebarSelected = lipgloss.NewStyle().
 				Bold(true).
-				Foreground(colorAccent)
+				Foreground(colorAccent).
+				Background(colorAccentBg)
 
 	styleSidebarActive = lipgloss.NewStyle().
 				Foreground(colorPrimary)
@@ -448,7 +452,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "q", "ctrl+c":
 			return m, tea.Quit
 		case "f":
-			m.toggleFollowMode()
+			m.jumpToCurrent()
 			m.ensureSidebarSelectedVisible()
 			return m, nil
 		case "up":
@@ -488,6 +492,7 @@ func (m *model) stepProject(delta int) {
 		if m.projectExpanded != nil {
 			delete(m.projectExpanded, m.state.Projects[m.projectIdx].Name)
 		}
+		m.syncFollowModeWithSelection()
 		return
 	}
 	if len(m.state.Projects) <= 1 {
@@ -503,6 +508,7 @@ func (m *model) stepProject(delta int) {
 	if vis, _ := m.visibleProjectTracks(m.projectIdx); len(vis) > 0 {
 		m.trackIdx = vis[0]
 	}
+	m.syncFollowModeWithSelection()
 }
 
 func (m *model) stepTrack(delta int) {
@@ -555,6 +561,7 @@ func (m *model) stepTrack(delta int) {
 			m.trackIdx = all[len(all)-1].t
 		}
 		m.scroll = 0
+		m.syncFollowModeWithSelection()
 		return
 	}
 	if len(all) <= 1 {
@@ -565,6 +572,7 @@ func (m *model) stepTrack(delta int) {
 	m.projectIdx = all[next].p
 	m.trackIdx = all[next].t
 	m.scroll = 0
+	m.syncFollowModeWithSelection()
 }
 
 func (m *model) resolveGitBinding() (project, track string, ok bool) {
@@ -650,27 +658,57 @@ func (m *model) initFollowTarget() {
 	m.clampSelection()
 }
 
-func (m *model) toggleFollowMode() {
-	bp, btr, hasGit := m.resolveGitBinding()
-	switch m.mode {
-	case followGit, followTemp:
-		if m.state != nil && len(m.state.Projects) > 0 {
-			m.mode = followPinned
-			if m.projectIdx < 0 {
-				m.projectIdx = 0
-				m.trackIdx = 0
-			}
-		}
-	case followPinned:
-		if hasGit {
-			m.mode = followGit
-			m.selectGit(bp, btr)
-		} else {
-			m.mode = followTemp
-			m.selectTemp()
-		}
-		m.scroll = 0
+func (m *model) jumpToCurrent() {
+	if m.state == nil {
+		return
 	}
+	if bp, btr, hasGit := m.resolveGitBinding(); hasGit {
+		m.mode = followGit
+		m.selectGit(bp, btr)
+	} else {
+		m.mode = followTemp
+		m.selectTemp()
+	}
+	m.scroll = 0
+}
+
+func (m *model) syncFollowModeWithSelection() {
+	if m.state == nil {
+		return
+	}
+	proj, tr := m.currentSelection()
+	if proj == nil {
+		return
+	}
+	if bp, btr, hasGit := m.resolveGitBinding(); hasGit {
+		targetTr := btr
+		if targetTr == "" {
+			targetTr = m.state.DefaultTrackForProject(bp)
+		}
+		if proj.Name == bp && (targetTr == "" || (tr != nil && tr.Name == targetTr)) {
+			m.mode = followGit
+			return
+		}
+		m.mode = followPinned
+		return
+	}
+	if proj.Name == store.TempProject {
+		var targetTr string
+		if m.sessionID != "" {
+			if boundTr, ok := m.state.LookupSessionTrack(m.sessionID); ok {
+				targetTr = boundTr
+			} else {
+				targetTr = store.TempTrackForSession(m.sessionID)
+			}
+		} else {
+			targetTr = m.state.DefaultTrackForProject(store.TempProject)
+		}
+		if targetTr != "" && tr != nil && tr.Name == targetTr {
+			m.mode = followTemp
+			return
+		}
+	}
+	m.mode = followPinned
 }
 
 func (m *model) triggerFlash(ev *store.Event) {
@@ -776,7 +814,7 @@ func (m model) followBadge() string {
 	case followTemp:
 		return styleFollowTemp.Render("● TEMP")
 	default:
-		return styleFollowOff.Render("○ PINNED")
+		return styleBackCurrent.Render("↩ CURRENT")
 	}
 }
 
@@ -801,7 +839,7 @@ func (m model) renderNarrow(w, h int) string {
 	}
 
 	otherLine := m.renderOtherTracksLine(proj, tr, innerW)
-	keyHints := truncateVisual("↑↓ track · tab proj · f follow · q quit", innerW)
+	keyHints := truncateVisual("↑↓ track · tab proj · f current · q quit", innerW)
 	footer := styleFooter.Render(keyHints)
 
 	reserved := 5
@@ -845,7 +883,7 @@ func (m model) renderWide(w, h int) string {
 	topBar := joinLeftRight(title, m.followBadge(), innerW)
 	topSep := styleDivider.Render(strings.Repeat("─", innerW))
 
-	footerText := "↑↓ track · tab project · f follow · q quit"
+	footerText := "↑↓ track · tab project · f current · q quit"
 	bottomSep := styleDivider.Render(strings.Repeat("─", innerW))
 	footer := styleFooter.Render(truncateVisual(footerText, innerW))
 
@@ -1169,24 +1207,35 @@ func (m model) buildSidebarRows(width int) ([]sidebarRow, int) {
 
 			prefix := "  "
 			if selected {
-				prefix = "▸ "
+				prefix = "▎ "
 				selectedLine = len(rows)
 			}
 
 			var right string
-			switch {
-			case doing > 0:
-				right = styleFooter.Render(fmt.Sprintf("%d/%d", done, total)) + " " + styleDoingBar.Render("●")
-			case blocked > 0:
-				right = styleFooter.Render(fmt.Sprintf("%d/%d", done, total)) + " " + styleBlockedBar.Render("▲")
-			case allDone:
-				if selected {
-					right = styleDoneBullet.Render("✓")
-				} else {
-					right = styleSidebarDone.Render("✓")
+			if selected {
+				selBg := lipgloss.NewStyle().Background(colorAccentBg)
+				selCount := selBg.Foreground(colorSecondary)
+				switch {
+				case doing > 0:
+					right = selCount.Render(fmt.Sprintf("%d/%d", done, total)) + selBg.Render(" ") + selBg.Bold(true).Foreground(colorAccent).Render("●")
+				case blocked > 0:
+					right = selCount.Render(fmt.Sprintf("%d/%d", done, total)) + selBg.Render(" ") + selBg.Bold(true).Foreground(colorFlash).Render("▲")
+				case allDone:
+					right = selBg.Foreground(colorDone).Render("✓")
+				case total > 0:
+					right = selCount.Render(fmt.Sprintf("%d/%d", done, total))
 				}
-			case total > 0:
-				right = styleFooter.Render(fmt.Sprintf("%d/%d", done, total))
+			} else {
+				switch {
+				case doing > 0:
+					right = styleFooter.Render(fmt.Sprintf("%d/%d", done, total)) + " " + styleDoingBar.Render("●")
+				case blocked > 0:
+					right = styleFooter.Render(fmt.Sprintf("%d/%d", done, total)) + " " + styleBlockedBar.Render("▲")
+				case allDone:
+					right = styleSidebarDone.Render("✓")
+				case total > 0:
+					right = styleFooter.Render(fmt.Sprintf("%d/%d", done, total))
+				}
 			}
 
 			rightW := lipgloss.Width(right)
@@ -1197,21 +1246,32 @@ func (m model) buildSidebarRows(width int) ([]sidebarRow, int) {
 			nameBudget := maxInt(4, width-lipgloss.Width(prefix)-rightW-minGap)
 			name := truncateVisual(tr.Name, nameBudget)
 
-			var left string
-			switch {
-			case selected:
-				left = styleSidebarSelected.Render(prefix + name)
-			case doing > 0 || blocked > 0:
-				left = styleSidebarActive.Render(prefix + name)
-			case allDone:
-				left = styleSidebarDone.Render(prefix + name)
-			default:
-				left = styleSidebarItem.Render(prefix + name)
-			}
-
-			rendered := left
-			if rightW > 0 {
-				rendered = joinLeftRight(left, right, width)
+			var rendered string
+			if selected {
+				selBg := lipgloss.NewStyle().Background(colorAccentBg)
+				left := styleSidebarSelected.Render(prefix + name)
+				lw := lipgloss.Width(left)
+				if rightW > 0 {
+					gap := maxInt(1, width-lw-rightW)
+					rendered = left + selBg.Render(strings.Repeat(" ", gap)) + right
+				} else {
+					pad := maxInt(0, width-lw)
+					rendered = left + selBg.Render(strings.Repeat(" ", pad))
+				}
+			} else {
+				var left string
+				switch {
+				case doing > 0 || blocked > 0:
+					left = styleSidebarActive.Render(prefix + name)
+				case allDone:
+					left = styleSidebarDone.Render(prefix + name)
+				default:
+					left = styleSidebarItem.Render(prefix + name)
+				}
+				rendered = left
+				if rightW > 0 {
+					rendered = joinLeftRight(left, right, width)
+				}
 			}
 			rows = append(rows, sidebarRow{
 				rendered:   rendered,
@@ -1422,6 +1482,7 @@ func (m *model) selectProjectDefaultTrack(projIdx int) {
 		}
 	}
 	m.scroll = 0
+	m.syncFollowModeWithSelection()
 }
 
 func (m *model) handleMouse(msg tea.MouseMsg) {
@@ -1430,7 +1491,7 @@ func (m *model) handleMouse(msg tea.MouseMsg) {
 			box := m.layoutMetrics()
 			badgeW := lipgloss.Width(m.followBadge())
 			if msg.X >= 1+box.innerW-badgeW && msg.X < 1+box.innerW {
-				m.toggleFollowMode()
+				m.jumpToCurrent()
 			}
 		}
 		return
@@ -1482,7 +1543,7 @@ func (m *model) handleMouse(msg tea.MouseMsg) {
 		badgeW := lipgloss.Width(m.followBadge())
 		badgeStartX := 1 + box.innerW - badgeW
 		if msg.X >= badgeStartX && msg.X < 1+box.innerW {
-			m.toggleFollowMode()
+			m.jumpToCurrent()
 			m.ensureSidebarSelectedVisible()
 			return
 		}
@@ -1530,6 +1591,7 @@ func (m *model) handleMouse(msg tea.MouseMsg) {
 				m.projectIdx = row.projectIdx
 				m.trackIdx = row.trackIdx
 				m.scroll = 0
+				m.syncFollowModeWithSelection()
 			case sidebarRowCompletedToggle:
 				if row.projectIdx >= 0 && row.projectIdx < len(m.state.Projects) {
 					name := m.state.Projects[row.projectIdx].Name
@@ -1553,6 +1615,7 @@ func (m *model) handleMouse(msg tea.MouseMsg) {
 				m.mode = followPinned
 				m.trackIdx = h.trackIdx
 				m.scroll = 0
+				m.syncFollowModeWithSelection()
 				return
 			}
 		}

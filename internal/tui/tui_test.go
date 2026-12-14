@@ -201,11 +201,30 @@ func TestTUIKeybindingsUpDownCrossProjectsAndTab(t *testing.T) {
 		t.Fatalf("removed keys should not move selection, got %s/%s", proj.Name, tr.Name)
 	}
 
-	// 'f' returns from PINNED back to GIT
+	// 'f' returns from browsing another track back to GIT
+	if view := m.View(); !strings.Contains(view, "↩ CURRENT") || strings.Contains(view, "PINNED") {
+		t.Fatalf("expected ↩ CURRENT button while browsing another track, got:\n%s", view)
+	}
 	sendKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'f'}})
 	proj, tr = m.currentSelection()
 	if m.mode != followGit || proj.Name != "kit" || tr.Name != "a" {
 		t.Fatalf("expected f to return to followGit kit/a, got %s/%s (%v)", proj.Name, tr.Name, m.mode)
+	}
+	// Pressing 'f' when already on current track stays in followGit (never enters PINNED)
+	sendKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'f'}})
+	proj, tr = m.currentSelection()
+	if m.mode != followGit || proj.Name != "kit" || tr.Name != "a" {
+		t.Fatalf("expected f on current track to stay in followGit kit/a, got %s/%s (%v)", proj.Name, tr.Name, m.mode)
+	}
+
+	// Manually moving away shows ↩ CURRENT, and manually moving back to kit/a hides it and restores ● GIT
+	sendKey(tea.KeyMsg{Type: tea.KeyDown})
+	if m.mode != followPinned || !strings.Contains(m.View(), "↩ CURRENT") {
+		t.Fatalf("expected ↩ CURRENT after moving away to kit/b, got mode=%v", m.mode)
+	}
+	sendKey(tea.KeyMsg{Type: tea.KeyUp})
+	if m.mode != followGit || strings.Contains(m.View(), "↩ CURRENT") || !strings.Contains(m.View(), "● GIT") {
+		t.Fatalf("expected manual return to kit/a to hide ↩ CURRENT and restore ● GIT, got mode=%v", m.mode)
 	}
 }
 
