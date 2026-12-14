@@ -178,6 +178,19 @@ var (
 				Bold(true).
 				Foreground(colorMuted)
 
+	// Maximally distinct vibrant hues ordered for adjacent contrast.
+	// Deliberately excludes cyan/sky/teal so project labels never clash with colorAccent.
+	projectPalette = []lipgloss.AdaptiveColor{
+		{Light: "#7C3AED", Dark: "#A78BFA"}, // violet
+		{Light: "#E11D48", Dark: "#FB7185"}, // rose
+		{Light: "#16A34A", Dark: "#4ADE80"}, // green
+		{Light: "#F97316", Dark: "#FB923C"}, // orange
+		{Light: "#D946EF", Dark: "#E879F9"}, // fuchsia
+		{Light: "#2563EB", Dark: "#60A5FA"}, // royal blue
+		{Light: "#EC4899", Dark: "#F472B6"}, // pink
+		{Light: "#65A30D", Dark: "#A3E635"}, // lime
+	}
+
 	styleSidebarSelected = lipgloss.NewStyle().
 				Bold(true).
 				Foreground(colorAccent)
@@ -191,6 +204,19 @@ var (
 	styleSidebarDone = lipgloss.NewStyle().
 				Foreground(colorMuted)
 )
+
+func projectColorAt(projIdx int) lipgloss.AdaptiveColor {
+	if projIdx < 0 {
+		projIdx = 0
+	}
+	return projectPalette[projIdx%len(projectPalette)]
+}
+
+func sidebarProjectStyle(projIdx int) lipgloss.Style {
+	return lipgloss.NewStyle().
+		Bold(true).
+		Foreground(projectColorAt(projIdx))
+}
 
 func envTarget() string {
 	return strings.TrimSpace(os.Getenv("PACE_TRACK"))
@@ -1097,7 +1123,7 @@ func (m model) buildSidebarRows(width int) ([]sidebarRow, int) {
 			headerGap = 0
 		}
 		headerName := truncateVisual(strings.ToUpper(proj.Name), maxInt(4, width-lipgloss.Width(caret)-headerRightW-headerGap))
-		headerLeft := styleSidebarProject.Render(caret + headerName)
+		headerLeft := styleSidebarProject.Render(caret) + sidebarProjectStyle(i).Render(headerName)
 		headerLine := headerLeft
 		if headerRightW > 0 {
 			headerLine = joinLeftRight(headerLeft, headerRight, width)

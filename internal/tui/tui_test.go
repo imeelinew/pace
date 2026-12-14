@@ -550,3 +550,23 @@ func TestSidebarAutoCollapseAndToggle(t *testing.T) {
 		t.Fatalf("expected active agent update on KIT to auto-expand KIT")
 	}
 }
+
+func TestProjectColorPaletteDistinctAndNoAccentClash(t *testing.T) {
+	seen := map[string]int{}
+	for i := range projectPalette {
+		c := projectColorAt(i)
+		if c.Light == "" || c.Dark == "" {
+			t.Fatalf("expected non-empty adaptive color at index %d, got %+v", i, c)
+		}
+		if c == colorAccent || c.Light == colorAccent.Light || c.Dark == colorAccent.Dark {
+			t.Fatalf("project palette index %d clashes with colorAccent (%+v)", i, colorAccent)
+		}
+		if prev, dup := seen[c.Light]; dup {
+			t.Fatalf("duplicate light color %s at indices %d and %d", c.Light, prev, i)
+		}
+		seen[c.Light] = i
+		if again := projectColorAt(i); again != c {
+			t.Fatalf("expected deterministic color at index %d, got %v vs %v", i, c, again)
+		}
+	}
+}
