@@ -17,7 +17,7 @@ description: Keep the live pace HUD updated during multi-step or long-running wo
 # pace — Agent Working Memory HUD
 
 ` + "`pace`" + ` is a global, pure-display TUI task HUD stored at ` + "`~/.pace/state.json`" + ` organized as ` + "`Project -> Track -> Todos`" + ` (` + "`todo`" + ` / ` + "`doing`" + ` / ` + "`blocked`" + ` / ` + "`done`" + `).
-- **Project**: the repository or product (e.g. ` + "`kit`" + `, ` + "`pace`" + `, ` + "`zhufanyun`" + `).
+- **Project**: the repository or product (e.g. ` + "`kit`" + `, ` + "`pace`" + `, ` + "`zhufanyun`" + `), or ` + "`temp`" + ` for ad-hoc work outside a bound repo.
 - **Track**: a focused workstream / feature / release inside that project (e.g. ` + "`settings-redesign`" + `, ` + "`release-0.7.0`" + `).
 
 The user watches it in a Rex pane while you work. All write commands print a 1-line summary by default (pass ` + "`-v`" + ` for the full list).
@@ -29,9 +29,14 @@ The user watches it in a Rex pane while you work. All write commands print a 1-l
      ` + "```sh" + `
      pace open
      ` + "```" + `
-   - Lay out the track plan in one atomic call and bind the repo root (` + "`--bind`" + ` binds the enclosing git root to the **project**, so parallel repos stay isolated while new tracks in this repo auto-follow):
+   - Inside a repo/project, lay out the track plan in one atomic call and bind the repo root (` + "`--bind`" + ` binds the enclosing git root to the **project**, so parallel repos stay isolated while subsequent ` + "`pace next`" + `/` + "`pace status`" + ` calls and the TUI ` + "`● LOCAL`" + ` view follow this project):
      ` + "```sh" + `
      pace plan <project>/<track> --start --bind "Step 1" "Step 2" "Step 3"
+     ` + "```" + `
+   - Outside a repo (ad-hoc/scratch work in ` + "`~`" + `, ` + "`/tmp`" + `, etc.), omit ` + "`--bind`" + ` so it stays in the ` + "`temp`" + ` project (` + "`● TEMP`" + ` in TUI) without polluting other repos:
+     ` + "```sh" + `
+     pace plan --start "Step 1" "Step 2" "Step 3"
+     # or named track under temp: pace plan temp/<track> --start "Step 1" "Step 2"
      ` + "```" + `
    - Joining mid-track? Use inline status prefixes in one shot (no flicker):
      ` + "```sh" + `
@@ -75,7 +80,7 @@ Keep titles short and concrete, matching the user's conversation language (e.g. 
 
 const GlobalRuleSnippet = `## Live Task Tracking (pace)
 - For any multi-step or long-running task, use ` + "`pace`" + ` to track live progress (` + "`Project -> Track -> Todos`" + `).
-- At task start: run ` + "`pace open`" + ` (idempotent Rex HUD; pass ` + "`--split=below`" + ` if right pane is occupied) and ` + "`pace plan <project>/<track> --start --bind ...`" + `.
+- At task start: run ` + "`pace open`" + ` (idempotent Rex HUD; pass ` + "`--split=below`" + ` if right pane is occupied) and ` + "`pace plan <project>/<track> --start --bind ...`" + ` (or ` + "`pace plan --start ...`" + ` outside a repo to use ` + "`temp`" + `).
 - Write todo titles in the user's conversation language; update on every milestone (` + "`pace next`" + ` / ` + "`pace block`" + ` / ` + "`pace add`" + ` / ` + "`pace done`" + `) and mark all finished items ` + "`done`" + ` before concluding.`
 
 func DefaultInstallDir() (string, error) {
