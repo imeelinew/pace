@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/imeelinew/pace/internal/cli"
-	"github.com/imeelinew/pace/internal/hook"
 	"github.com/imeelinew/pace/internal/mcp"
 	"github.com/imeelinew/pace/internal/store"
 	"github.com/imeelinew/pace/internal/tui"
@@ -45,14 +44,6 @@ func main() {
 	if args[0] == "mcp" {
 		if err := mcp.ServeStdio(st, os.Stdin, os.Stdout); err != nil {
 			fmt.Fprintf(os.Stderr, "pace mcp: %v\n", err)
-			os.Exit(1)
-		}
-		return
-	}
-
-	if args[0] == "hook" {
-		if err := hook.Run(st, args[1:], os.Stdin, os.Stdout); err != nil {
-			fmt.Fprintf(os.Stderr, "pace hook: %v\n", err)
 			os.Exit(1)
 		}
 		return
