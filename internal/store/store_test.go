@@ -144,3 +144,34 @@ func TestStoreLifecycleAndConcurrency(t *testing.T) {
 		t.Fatalf("expected 12 concurrent todos, got %+v", apiTrack)
 	}
 }
+
+func TestResolveTargetDefaultsUnboundToTemp(t *testing.T) {
+	s := NewEmptyState()
+	_, _ = s.AddTodos("kit", "v1", []string{"[~] Repo task"}, true, false)
+	_, _ = s.BindDir("/tmp/repo-kit", "kit", "v1")
+
+	// Bound directory resolves to bound project
+	proj, tr, err := s.ResolveTarget("", "", "/tmp/repo-kit/sub")
+	if err != nil || proj != "kit" || tr != "v1" {
+		t.Fatalf("expected kit/v1 for bound dir, got %s/%s (err=%v)", proj, tr, err)
+	}
+
+	// Unbound directory NEVER bleeds into kit; defaults to temp/default
+	proj, tr, err = s.ResolveTarget("", "", "/tmp/unbound-scratch")
+	if err != nil || proj != TempProject || tr != TempTrack {
+		t.Fatalf("expected %s/%s for unbound dir, got %s/%s (err=%v)", TempProject, TempTrack, proj, tr, err)
+	}
+
+	// Single-name target in unbound directory maps under temp
+	proj, tr, err = s.ResolveTarget("quick-fix", "", "/tmp/unbound-scratch")
+	if err != nil || proj != TempProject || tr != "quick-fix" {
+		t.Fatalf("expected %s/quick-fix, got %s/%s (err=%v)", TempProject, proj, tr, err)
+	}
+
+	// Once temp has an active track, unbound directory follows temp's active track
+	_, _ = s.AddTodos(TempProject, "quick-fix", []string{"Check logs"}, true, false)
+	proj, tr, err = s.ResolveTarget("", "", "/tmp/unbound-scratch")
+	if err != nil || proj != TempProject || tr != "quick-fix" {
+		t.Fatalf("expected %s/quick-fix, got %s/%s (err=%v)", TempProject, proj, tr, err)
+	}
+}

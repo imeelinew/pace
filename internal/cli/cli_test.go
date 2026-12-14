@@ -13,6 +13,8 @@ func TestCLIFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	repoDir := t.TempDir()
+	t.Chdir(repoDir)
 
 	run := func(args ...string) string {
 		t.Helper()
@@ -24,8 +26,8 @@ func TestCLIFlow(t *testing.T) {
 		return out.String()
 	}
 
-	// Mixed-state plan prints 1-line summary by default
-	out := run("plan", "kit/settings-redesign", "[x] Build store", "[~] Build CLI", "Build TUI")
+	// Mixed-state plan prints 1-line summary by default and binds current dir to kit
+	out := run("plan", "kit/settings-redesign", "--bind", "[x] Build store", "[~] Build CLI", "Build TUI")
 	if strings.Count(strings.TrimSpace(out), "\n") != 0 {
 		t.Fatalf("expected 1-line write output, got:\n%s", out)
 	}
@@ -67,5 +69,13 @@ func TestCLIFlow(t *testing.T) {
 	out = run("ls")
 	if !strings.Contains(out, "kit/") || !strings.Contains(out, "settings-redesign") {
 		t.Fatalf("unexpected ls output:\n%s", out)
+	}
+
+	// Switching to an unbound directory routes to temp/default instead of kit
+	unboundDir := t.TempDir()
+	t.Chdir(unboundDir)
+	out = run("plan", "--start", "Scratch task")
+	if !strings.Contains(out, "[temp/default]") || !strings.Contains(out, "doing #1 Scratch task") {
+		t.Fatalf("expected unbound dir to route to temp/default, got:\n%s", out)
 	}
 }

@@ -138,7 +138,7 @@ func listTools() []toolDef {
 				"properties": map[string]any{
 					"target": map[string]any{
 						"type":        "string",
-						"description": "Target project/track (e.g. kit/release-0.7.0). Optional if bound or active.",
+						"description": "Target project/track (e.g. kit/release-0.7.0). Defaults to bound project or temp/default.",
 					},
 					"titles": map[string]any{
 						"type":        "array",
@@ -152,6 +152,10 @@ func listTools() []toolDef {
 					"replace": map[string]any{
 						"type":        "boolean",
 						"description": "Replace existing todos in the track.",
+					},
+					"bind": map[string]any{
+						"type":        "boolean",
+						"description": "Bind the enclosing git root (or cwd) to this project.",
 					},
 				},
 			},
@@ -280,9 +284,11 @@ func dispatchTool(st *store.Store, name string, rawArgs json.RawMessage) (string
 				fmt.Fprintf(&b, "  %s (%d/%d)\n", tr.Name, done, len(tr.Todos))
 			}
 		}
-		if s.ActiveProject != "" && s.ActiveTrack != "" {
-			b.WriteString("\n")
-			b.WriteString(s.FormatCompact(s.ActiveProject, s.ActiveTrack))
+		if proj, track, err := s.ResolveTarget("", envT, cwd); err == nil {
+			if _, tr := s.FindTrack(proj, track); tr != nil {
+				b.WriteString("\n")
+				b.WriteString(s.FormatCompact(proj, track))
+			}
 		}
 		return b.String(), nil
 
@@ -292,6 +298,7 @@ func dispatchTool(st *store.Store, name string, rawArgs json.RawMessage) (string
 			Titles     []string `json:"titles"`
 			StartFirst bool     `json:"start_first"`
 			Replace    bool     `json:"replace"`
+			Bind       bool     `json:"bind"`
 		}
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return "", err
@@ -303,7 +310,12 @@ func dispatchTool(st *store.Store, name string, rawArgs json.RawMessage) (string
 			if err != nil {
 				return err
 			}
-			_, err = s.AddTodos(proj, track, args.Titles, args.StartFirst, args.Replace)
+			if _, err = s.AddTodos(proj, track, args.Titles, args.StartFirst, args.Replace); err != nil {
+				return err
+			}
+			if args.Bind && cwd != "" {
+				_, err = s.BindDir(cwd, proj, track)
+			}
 			return err
 		})
 		if err != nil {

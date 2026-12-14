@@ -12,7 +12,11 @@ import (
 	"time"
 )
 
-const CurrentVersion = 2
+const (
+	CurrentVersion = 2
+	TempProject    = "temp"
+	TempTrack      = "default"
+)
 
 type Status string
 
@@ -383,25 +387,11 @@ func (st *State) ResolveTarget(explicit, envTarget, cwd string) (project, track 
 		if strings.Contains(explicit, "/") {
 			return "", "", fmt.Errorf("invalid target %q: expected project/track", explicit)
 		}
-		// Single name: treat as track under bound or active project, or unique existing track.
+		// Single name: treat as track under bound project, or temp project if unbound.
 		if bp, ok := st.LookupBinding(cwd); ok {
 			return bp, explicit, nil
 		}
-		if st.ActiveProject != "" {
-			return st.ActiveProject, explicit, nil
-		}
-		var matches []string
-		for _, proj := range st.Projects {
-			for _, tr := range proj.Tracks {
-				if tr.Name == explicit {
-					matches = append(matches, proj.Name)
-				}
-			}
-		}
-		if len(matches) == 1 {
-			return matches[0], explicit, nil
-		}
-		return "default", explicit, nil
+		return TempProject, explicit, nil
 	}
 
 	if envTarget = strings.TrimSpace(envTarget); envTarget != "" {
@@ -412,6 +402,7 @@ func (st *State) ResolveTarget(explicit, envTarget, cwd string) (project, track 
 			if tr := st.DefaultTrackForProject(envTarget); tr != "" {
 				return envTarget, tr, nil
 			}
+			return envTarget, TempTrack, nil
 		}
 		return "", "", fmt.Errorf("invalid PACE_TRACK %q: expected project/track", envTarget)
 	}
@@ -420,13 +411,13 @@ func (st *State) ResolveTarget(explicit, envTarget, cwd string) (project, track 
 		if tr := st.DefaultTrackForProject(bp); tr != "" {
 			return bp, tr, nil
 		}
+		return bp, TempTrack, nil
 	}
 
-	if st.ActiveProject != "" && st.ActiveTrack != "" {
-		return st.ActiveProject, st.ActiveTrack, nil
+	if tr := st.DefaultTrackForProject(TempProject); tr != "" {
+		return TempProject, tr, nil
 	}
-
-	return "", "", errors.New("no active track; specify <project>/<track> (e.g. pace plan kit/v1 \"First step\") or run pace use <project>/<track>")
+	return TempProject, TempTrack, nil
 }
 
 func (st *State) FindProject(name string) *Project {

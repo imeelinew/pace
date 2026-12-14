@@ -64,7 +64,7 @@ pace status --json
 
 Supported inline prefixes in `pace plan`: `[x]`/`[X]`/`✓` (done), `[~]`/`[>]`/`●` (doing), `[!]`/`▲` (blocked), `[ ]`/`○` (todo).
 
-Target resolution order: explicit `project/track` (or `-t`), `PACE_TRACK`, longest-matching directory binding from `--bind`, then the last active track. `--bind` resolves to the nearest ancestor `.git` root and binds it to the **project**, so parallel repos stay isolated while new tracks in the same repo auto-follow.
+Target resolution order: explicit `project/track` (or `-t`), `PACE_TRACK`, longest-matching directory binding from `--bind`, then the `temp` project (`temp`'s active track or `temp/default`) so unbound directories stay isolated and never bleed into other repos. `--bind` resolves to the nearest ancestor `.git` root and binds it to the **project**, so parallel repos stay isolated while new tracks in the same repo auto-follow.
 
 ## TUI Modes & Keys
 
@@ -73,20 +73,17 @@ Run `pace` with no arguments to open the read-only live HUD. It adapts automatic
 ### Follow Modes
 
 - `● LOCAL` — Locked to the current working directory's bound project (or `PACE_TRACK`). Follows active tracks inside this project and ignores updates from other repos.
-- `● LIVE` — Follows the latest agent update across all projects and tracks.
+- `● TEMP` — Used when the current directory has no local binding. Follows only the `temp` project and ignores updates from other repos; automatically upgrades to `● LOCAL` once `--bind` is run in this directory.
 - `○ PINNED` — Fixed on a manually browsed project/track.
 
 ### Keys
 
 | Key | Action |
 | --- | --- |
+| `↑` / `↓` | Switch track (crosses project boundaries) |
 | `tab` / `shift+tab` | Switch project |
-| `1`–`9` | Jump to project by index |
-| `h` / `l`, `←` / `→`, `[` / `]` | Switch track |
-| `j` / `k`, `↑` / `↓`, mouse wheel | Scroll list (2 lines per wheel tick) |
-| `ctrl+u` / `ctrl+d`, `pgup` / `pgdn` | Half-page scroll |
-| `g` / `G` | Jump to top / bottom |
-| `f` | Cycle follow mode (`LOCAL` / `LIVE` / `PINNED`) |
+| mouse wheel | Scroll task list (2 lines per wheel tick) |
+| `f` | Toggle follow (`LOCAL` / `TEMP`) vs `PINNED` |
 | `c` | Expand or collapse completed items |
 | `q` / `ctrl+c` | Quit |
 

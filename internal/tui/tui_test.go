@@ -19,27 +19,156 @@ func TestTUIRenderNarrowAndWide(t *testing.T) {
 		"Deploy prod",
 	}, true, false)
 	_, _ = s.BlockTodos("kit", "settings-redesign", []int{4}, "等待发布确认")
-	_, _ = s.AddTodos("work", "api", []string{"Fix auth"}, false, false)
+	_, _ = s.AddTodos(store.TempProject, store.TempTrack, []string{"[~] Quick check"}, true, false)
 
 	m := model{
 		state:  s,
-		mode:   followGlobal,
+		mode:   followTemp,
 		width:  44,
 		height: 20,
 	}
 	m.initFollowTarget()
 
 	narrow := m.View()
-	if !strings.Contains(narrow, "LIVE") || !strings.Contains(narrow, "api") {
+	if !strings.Contains(narrow, "TEMP") || strings.Contains(narrow, "LIVE") || !strings.Contains(narrow, "Quick check") {
 		t.Fatalf("unexpected narrow render:\n%s", narrow)
 	}
 
+	m.mode = followPinned
 	m.selectByName("kit", "settings-redesign")
 	m.width = 100
 	m.height = 24
 	wide := m.View()
 	if !strings.Contains(wide, "PACE") || !strings.Contains(wide, "BLOCKED") || !strings.Contains(wide, "等待发布确认") {
 		t.Fatalf("unexpected wide render:\n%s", wide)
+	}
+}
+
+func TestTUITempModeIsolatesOtherReposAndAutoUpgradesOnBind(t *testing.T) {
+	s := store.NewEmptyState()
+	_, _ = s.AddTodos("kit", "v1", []string{"[~] Repo task"}, true, false)
+	_, _ = s.BindDir("/tmp/repo-kit", "kit", "v1")
+
+	// Open TUI in an unbound directory when no temp project exists yet.
+	m := model{
+		cwd:     "/tmp/scratch",
+		state:   s,
+		lastSeq: s.LastEvent.Seq,
+		width:   100,
+		height:  20,
+	}
+	m.initFollowTarget()
+
+	if m.mode != followTemp {
+		t.Fatalf("expected followTemp mode, got %v", m.mode)
+	}
+	if proj, tr := m.currentSelection(); proj != nil || tr != nil {
+		t.Fatalf("expected empty temp selection, got %v/%v", proj, tr)
+	}
+	if view := m.View(); !strings.Contains(view, "TEMP") || !strings.Contains(view, "No temp tasks yet.") {
+		t.Fatalf("expected empty temp view, got:\n%s", view)
+	}
+
+	// Unrelated repo updates -> TEMP mode must NOT jump or flash.
+	_, _ = s.AddTodos("kit", "v1", []string{"Another repo task"}, false, false)
+	nextM, _ := m.Update(stateReloadMsg{state: s})
+	m = nextM.(model)
+	if proj, _ := m.currentSelection(); proj != nil {
+		t.Fatalf("TEMP mode leaked into %s on unrelated repo update", proj.Name)
+	}
+	if m.flashActive {
+		t.Fatalf("TEMP mode should not flash on unrelated repo update")
+	}
+
+	// Temp project updates -> TEMP mode follows and flashes.
+	_, _ = s.AddTodos(store.TempProject, store.TempTrack, []string{"[~] Scratch item"}, true, false)
+	nextM, _ = m.Update(stateReloadMsg{state: s})
+	m = nextM.(model)
+	proj, tr := m.currentSelection()
+	if proj == nil || tr == nil || proj.Name != store.TempProject || tr.Name != store.TempTrack {
+		t.Fatalf("expected temp/default, got %v/%v", proj, tr)
+	}
+	if !m.flashActive {
+		t.Fatalf("expected flash on temp update")
+	}
+
+	// Binding cwd auto-upgrades from TEMP to LOCAL.
+	_, _ = s.AddTodos("scratch", "main", []string{"[~] Real work"}, true, false)
+	_, _ = s.BindDir("/tmp/scratch", "scratch", "main")
+	nextM, _ = m.Update(stateReloadMsg{state: s})
+	m = nextM.(model)
+	if m.mode != followLocal {
+		t.Fatalf("expected auto-upgrade to followLocal, got %v", m.mode)
+	}
+	proj, tr = m.currentSelection()
+	if proj == nil || tr == nil || proj.Name != "scratch" || tr.Name != "main" {
+		t.Fatalf("expected scratch/main after bind, got %v/%v", proj, tr)
+	}
+}
+
+func TestTUIKeybindingsUpDownCrossProjectsAndTab(t *testing.T) {
+	s := store.NewEmptyState()
+	_, _ = s.AddTodos("kit", "a", []string{"Task A"}, false, false)
+	_, _ = s.AddTodos("kit", "b", []string{"Task B"}, false, false)
+	_, _ = s.AddTodos("work", "c", []string{"Task C"}, false, false)
+	_, _ = s.BindDir("/tmp/repo-kit", "kit", "a")
+
+	m := model{
+		cwd:     "/tmp/repo-kit",
+		state:   s,
+		lastSeq: s.LastEvent.Seq,
+		width:   100,
+		height:  20,
+	}
+	m.initFollowTarget()
+
+	sendKey := func(k tea.KeyMsg) {
+		t.Helper()
+		nextM, _ := m.Update(k)
+		m = nextM.(model)
+	}
+
+	// Down moves kit/a -> kit/b -> work/c (crosses project boundary)
+	sendKey(tea.KeyMsg{Type: tea.KeyDown})
+	proj, tr := m.currentSelection()
+	if proj.Name != "kit" || tr.Name != "b" || m.mode != followPinned {
+		t.Fatalf("after down 1 expected kit/b (pinned), got %s/%s (%v)", proj.Name, tr.Name, m.mode)
+	}
+
+	sendKey(tea.KeyMsg{Type: tea.KeyDown})
+	proj, tr = m.currentSelection()
+	if proj.Name != "work" || tr.Name != "c" {
+		t.Fatalf("after down 2 expected work/c across project boundary, got %s/%s", proj.Name, tr.Name)
+	}
+
+	// Up moves back across project boundary work/c -> kit/b
+	sendKey(tea.KeyMsg{Type: tea.KeyUp})
+	proj, tr = m.currentSelection()
+	if proj.Name != "kit" || tr.Name != "b" {
+		t.Fatalf("after up expected kit/b, got %s/%s", proj.Name, tr.Name)
+	}
+
+	// Tab switches project kit -> work -> kit
+	sendKey(tea.KeyMsg{Type: tea.KeyTab})
+	proj, tr = m.currentSelection()
+	if proj.Name != "work" || tr.Name != "c" {
+		t.Fatalf("after tab expected work/c, got %s/%s", proj.Name, tr.Name)
+	}
+
+	// Removed keys (h, l, j, k, 1) must be no-ops
+	for _, r := range []rune{'h', 'l', 'j', 'k', '1'} {
+		sendKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	proj, tr = m.currentSelection()
+	if proj.Name != "work" || tr.Name != "c" {
+		t.Fatalf("removed keys should not move selection, got %s/%s", proj.Name, tr.Name)
+	}
+
+	// 'f' returns from PINNED back to LOCAL
+	sendKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'f'}})
+	proj, tr = m.currentSelection()
+	if m.mode != followLocal || proj.Name != "kit" || tr.Name != "a" {
+		t.Fatalf("expected f to return to followLocal kit/a, got %s/%s (%v)", proj.Name, tr.Name, m.mode)
 	}
 }
 
@@ -116,7 +245,7 @@ func TestMouseWheelScrollAndClamping(t *testing.T) {
 
 	m := model{
 		state:       s,
-		mode:        followGlobal,
+		envTarget:   "kit/paste-redesign",
 		showAllDone: true,
 		width:       100,
 		height:      16,
