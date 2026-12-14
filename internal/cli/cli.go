@@ -269,14 +269,18 @@ func cmdUse(st *store.Store, args []string, stdout io.Writer) error {
 	cwd := currentCwd()
 
 	var proj, track, boundDir string
+	sessionID := store.DefaultSessionID()
 	updated, err := st.Update(func(s *store.State) error {
 		var err error
-		proj, track, err = s.ResolveTarget(target, "", cwd)
+		proj, track, err = s.ResolveTargetForSession(target, "", cwd, sessionID)
 		if err != nil {
 			return err
 		}
 		if _, _, err := s.EnsureTrack(proj, track); err != nil {
 			return err
+		}
+		if proj == store.TempProject && sessionID != "" {
+			s.BindSession(sessionID, track)
 		}
 		if bind && cwd != "" {
 			boundDir, err = s.BindDir(cwd, proj, track)
@@ -318,14 +322,18 @@ func cmdPlan(st *store.Store, args []string, stdout io.Writer) error {
 	cwd := currentCwd()
 
 	var proj, track string
+	sessionID := store.DefaultSessionID()
 	updated, err := st.Update(func(s *store.State) error {
 		var err error
-		proj, track, err = s.ResolveTarget(explicit, envTarget(), cwd)
+		proj, track, err = s.ResolveTargetForSession(explicit, envTarget(), cwd, sessionID)
 		if err != nil {
 			return err
 		}
 		if _, err := s.AddTodos(proj, track, pos, startFirst, replace); err != nil {
 			return err
+		}
+		if proj == store.TempProject && sessionID != "" {
+			s.BindSession(sessionID, track)
 		}
 		if bind && cwd != "" {
 			if _, err := s.BindDir(cwd, proj, track); err != nil {
@@ -365,15 +373,19 @@ func cmdAdd(st *store.Store, args []string, stdout io.Writer) error {
 	cwd := currentCwd()
 
 	var proj, track string
+	sessionID := store.DefaultSessionID()
 	updated, err := st.Update(func(s *store.State) error {
 		var err error
-		proj, track, err = s.ResolveTarget(explicit, envTarget(), cwd)
+		proj, track, err = s.ResolveTargetForSession(explicit, envTarget(), cwd, sessionID)
 		if err != nil {
 			return err
 		}
 		added, err := s.AddTodos(proj, track, pos, false, false)
 		if err != nil {
 			return err
+		}
+		if proj == store.TempProject && sessionID != "" {
+			s.BindSession(sessionID, track)
 		}
 		if doing && len(added) > 0 {
 			if _, _, err := s.SetStatus(proj, track, []int{added[0].ID}, store.StatusDoing, false); err != nil {
@@ -429,10 +441,11 @@ func cmdBlock(st *store.Store, args []string, stdout io.Writer) error {
 	}
 
 	cwd := currentCwd()
+	sessionID := store.DefaultSessionID()
 	var proj, track string
 	updated, err := st.Update(func(s *store.State) error {
 		var err error
-		proj, track, err = s.ResolveTarget(explicit, envTarget(), cwd)
+		proj, track, err = s.ResolveTargetForSession(explicit, envTarget(), cwd, sessionID)
 		if err != nil {
 			return err
 		}
@@ -473,9 +486,10 @@ func cmdSetStatus(st *store.Store, args []string, status store.Status, stdout io
 	}
 
 	var proj, track string
+	sessionID := store.DefaultSessionID()
 	updated, err := st.Update(func(s *store.State) error {
 		var err error
-		proj, track, err = s.ResolveTarget(explicit, envTarget(), cwd)
+		proj, track, err = s.ResolveTargetForSession(explicit, envTarget(), cwd, sessionID)
 		if err != nil {
 			return err
 		}
@@ -502,9 +516,10 @@ func cmdNext(st *store.Store, args []string, stdout io.Writer) error {
 	cwd := currentCwd()
 
 	var proj, track string
+	sessionID := store.DefaultSessionID()
 	updated, err := st.Update(func(s *store.State) error {
 		var err error
-		proj, track, err = s.ResolveTarget(explicit, envTarget(), cwd)
+		proj, track, err = s.ResolveTargetForSession(explicit, envTarget(), cwd, sessionID)
 		if err != nil {
 			return err
 		}
@@ -541,9 +556,10 @@ func cmdRename(st *store.Store, args []string, stdout io.Writer) error {
 	cwd := currentCwd()
 
 	var proj, track string
+	sessionID := store.DefaultSessionID()
 	updated, err := st.Update(func(s *store.State) error {
 		var err error
-		proj, track, err = s.ResolveTarget(explicit, envTarget(), cwd)
+		proj, track, err = s.ResolveTargetForSession(explicit, envTarget(), cwd, sessionID)
 		if err != nil {
 			return err
 		}
@@ -579,9 +595,10 @@ func cmdRemove(st *store.Store, args []string, stdout io.Writer) error {
 	cwd := currentCwd()
 
 	var proj, track string
+	sessionID := store.DefaultSessionID()
 	updated, err := st.Update(func(s *store.State) error {
 		var err error
-		proj, track, err = s.ResolveTarget(explicit, envTarget(), cwd)
+		proj, track, err = s.ResolveTargetForSession(explicit, envTarget(), cwd, sessionID)
 		if err != nil {
 			return err
 		}
@@ -609,9 +626,10 @@ func cmdClear(st *store.Store, args []string, stdout io.Writer) error {
 	cwd := currentCwd()
 
 	var proj, track string
+	sessionID := store.DefaultSessionID()
 	updated, err := st.Update(func(s *store.State) error {
 		var err error
-		proj, track, err = s.ResolveTarget(explicit, envTarget(), cwd)
+		proj, track, err = s.ResolveTargetForSession(explicit, envTarget(), cwd, sessionID)
 		if err != nil {
 			return err
 		}
@@ -680,7 +698,7 @@ func cmdStatus(st *store.Store, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	proj, track, err := s.ResolveTarget(explicit, envTarget(), currentCwd())
+	proj, track, err := s.ResolveTargetForSession(explicit, envTarget(), currentCwd(), store.DefaultSessionID())
 	if err != nil {
 		return err
 	}
@@ -806,7 +824,7 @@ func printHelp(w io.Writer) {
 
 Usage:
   pace                                           Open pure-display live TUI
-  pace open [--split right|below] [--ratio 30]   Open HUD in a Rex pane (idempotent)
+  pace open [--split left|above|below] [--ratio 30] Open HUD in a Rex pane (idempotent)
 
 Agent Write Commands (1-line summary by default; pass -v for full list):
   pace plan [project/track] "[x] Done" "[~] Doing" "[!] Blocked" "Next"

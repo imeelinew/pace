@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/imeelinew/pace/internal/cli"
 	"github.com/imeelinew/pace/internal/mcp"
@@ -19,7 +20,21 @@ func main() {
 
 	args := os.Args[1:]
 	if len(args) == 0 {
-		if err := tui.Run(st); err != nil {
+		if err := tui.Run(st, strings.TrimSpace(os.Getenv("PACE_SESSION"))); err != nil {
+			fmt.Fprintf(os.Stderr, "pace: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	if args[0] == "--session" || strings.HasPrefix(args[0], "--session=") {
+		sessionID := ""
+		if strings.HasPrefix(args[0], "--session=") {
+			sessionID = strings.TrimSpace(strings.TrimPrefix(args[0], "--session="))
+		} else if len(args) > 1 {
+			sessionID = strings.TrimSpace(args[1])
+		}
+		if err := tui.Run(st, sessionID); err != nil {
 			fmt.Fprintf(os.Stderr, "pace: %v\n", err)
 			os.Exit(1)
 		}

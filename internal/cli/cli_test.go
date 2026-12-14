@@ -2,6 +2,8 @@ package cli
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -14,7 +16,12 @@ func TestCLIFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	repoDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(repoDir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	t.Chdir(repoDir)
+	t.Setenv("PACE_SESSION", "")
+	t.Setenv("REX_BLOCK", "")
 
 	run := func(args ...string) string {
 		t.Helper()
@@ -26,7 +33,7 @@ func TestCLIFlow(t *testing.T) {
 		return out.String()
 	}
 
-	// Mixed-state plan prints 1-line summary by default and binds current dir to kit
+	// Mixed-state plan prints 1-line summary by default and binds git repo root to kit
 	out := run("plan", "kit/settings-redesign", "--bind", "[x] Build store", "[~] Build CLI", "Build TUI")
 	if strings.Count(strings.TrimSpace(out), "\n") != 0 {
 		t.Fatalf("expected 1-line write output, got:\n%s", out)
@@ -71,11 +78,24 @@ func TestCLIFlow(t *testing.T) {
 		t.Fatalf("unexpected ls output:\n%s", out)
 	}
 
-	// Switching to an unbound directory routes to temp/default instead of kit
+	// Switching to a non-git directory routes independently per session under temp/
 	unboundDir := t.TempDir()
 	t.Chdir(unboundDir)
-	out = run("plan", "--start", "Scratch task")
-	if !strings.Contains(out, "[temp/default]") || !strings.Contains(out, "doing #1 Scratch task") {
-		t.Fatalf("expected unbound dir to route to temp/default, got:\n%s", out)
+	t.Setenv("PACE_SESSION", "block:111111-aaaa")
+	out = run("plan", "--start", "Session A task")
+	if !strings.Contains(out, "[temp/s-111111]") || !strings.Contains(out, "doing #1 Session A task") {
+		t.Fatalf("expected session A to route to temp/s-111111, got:\n%s", out)
+	}
+
+	t.Setenv("PACE_SESSION", "block:222222-bbbb")
+	out = run("plan", "--start", "Session B task")
+	if !strings.Contains(out, "[temp/s-222222]") || !strings.Contains(out, "doing #1 Session B task") {
+		t.Fatalf("expected session B to route to temp/s-222222, got:\n%s", out)
+	}
+
+	// --bind outside a git repo fails cleanly
+	var bindOut, bindErr bytes.Buffer
+	if code := Run(st, []string{"plan", "foo/bar", "--bind", "Nope"}, &bindOut, &bindErr); code == 0 {
+		t.Fatalf("expected --bind outside git repo to fail, stdout=%s", bindOut.String())
 	}
 }

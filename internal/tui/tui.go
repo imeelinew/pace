@@ -41,8 +41,8 @@ type watchEventMsg struct{}
 type followMode int
 
 const (
-	followTemp   followMode = iota // no local binding; follows only the temp project
-	followLocal                    // locked to cwd's bound project (follows tracks inside it, ignores other repos)
+	followTemp   followMode = iota // independent per-session temp tracking (outside a git repo)
+	followGit                      // locked to cwd's bound git repo project (ignores other repos & temp)
 	followPinned                   // user manually browsed to another project/track
 )
 
@@ -52,6 +52,7 @@ type model struct {
 	watchCh           chan struct{}
 	cwd               string
 	envTarget         string
+	sessionID         string
 	state             *store.State
 	loadErr           error
 	width             int
@@ -195,7 +196,7 @@ func envTarget() string {
 	return strings.TrimSpace(os.Getenv("PACE_TRACK"))
 }
 
-func Run(st *store.Store) error {
+func Run(st *store.Store, sessionID string) error {
 	if err := st.EnsureDir(); err != nil {
 		return err
 	}
@@ -238,6 +239,7 @@ func Run(st *store.Store) error {
 		watchCh:   watchCh,
 		cwd:       cwd,
 		envTarget: envTarget(),
+		sessionID: strings.TrimSpace(sessionID),
 		state:     initial,
 		loadErr:   err,
 		mode:      followTemp,
@@ -315,11 +317,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.selectByName(prevProjName, prevTrackName)
 		}
 
-		// If opened in a repo before --bind was run, auto-lock to the newly bound project.
+		// If opened in a git repo before --bind was run, auto-lock to the newly bound project.
 		if m.mode == followTemp {
-			if bp, btr, ok := m.resolveLocalBinding(); ok {
-				m.mode = followLocal
-				m.selectLocal(bp, btr)
+			if bp, btr, ok := m.resolveGitBinding(); ok {
+				m.mode = followGit
+				m.selectGit(bp, btr)
 			}
 		}
 
@@ -331,8 +333,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 			switch m.mode {
-			case followLocal:
-				bp, btr, ok := m.resolveLocalBinding()
+			case followGit:
+				bp, btr, ok := m.resolveGitBinding()
 				if ok {
 					matched := ev.Project == bp && (btr == "" || ev.Track == btr)
 					if matched {
@@ -346,14 +348,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 							return flashClearMsg{seq: seq}
 						}))
 					} else {
-						// Keep selection anchored on local binding.
-						m.selectLocal(bp, btr)
+						// Keep selection anchored on git repo binding.
+						m.selectGit(bp, btr)
 					}
 				} else {
 					// Binding was removed; fall back to temp scope.
 					m.mode = followTemp
 					m.selectTemp()
-					if ev.Project == store.TempProject {
+					if m.matchesTempEvent(ev) {
 						m.selectByName(ev.Project, ev.Track)
 						m.scroll = 0
 						m.triggerFlash(ev)
@@ -364,7 +366,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}
 				}
 			case followTemp:
-				if ev.Project == store.TempProject {
+				if m.matchesTempEvent(ev) {
 					m.selectByName(ev.Project, ev.Track)
 					if prevProjName != ev.Project || prevTrackName != ev.Track {
 						m.scroll = 0
@@ -389,9 +391,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		} else {
 			switch m.mode {
-			case followLocal:
-				if bp, btr, ok := m.resolveLocalBinding(); ok {
-					m.selectLocal(bp, btr)
+			case followGit:
+				if bp, btr, ok := m.resolveGitBinding(); ok {
+					m.selectGit(bp, btr)
 				} else {
 					m.mode = followTemp
 					m.selectTemp()
@@ -539,7 +541,7 @@ func (m *model) stepTrack(delta int) {
 	m.scroll = 0
 }
 
-func (m *model) resolveLocalBinding() (project, track string, ok bool) {
+func (m *model) resolveGitBinding() (project, track string, ok bool) {
 	if m.state == nil {
 		return "", "", false
 	}
@@ -564,7 +566,7 @@ func (m *model) resolveLocalBinding() (project, track string, ok bool) {
 	return "", "", false
 }
 
-func (m *model) selectLocal(projectName, pinnedTrack string) {
+func (m *model) selectGit(projectName, pinnedTrack string) {
 	if pinnedTrack != "" {
 		if m.selectByName(projectName, pinnedTrack) {
 			return
@@ -574,8 +576,34 @@ func (m *model) selectLocal(projectName, pinnedTrack string) {
 	m.selectByName(projectName, tr)
 }
 
+func (m *model) matchesTempEvent(ev *store.Event) bool {
+	if ev == nil || ev.Project != store.TempProject {
+		return false
+	}
+	if m.sessionID == "" {
+		return true
+	}
+	if boundTr, ok := m.state.LookupSessionTrack(m.sessionID); ok {
+		return ev.Track == boundTr
+	}
+	return ev.Track == store.TempTrackForSession(m.sessionID)
+}
+
 func (m *model) selectTemp() {
 	if m.state == nil || m.state.FindProject(store.TempProject) == nil {
+		m.projectIdx = -1
+		m.trackIdx = 0
+		return
+	}
+	if m.sessionID != "" {
+		trName := store.TempTrackForSession(m.sessionID)
+		if boundTr, ok := m.state.LookupSessionTrack(m.sessionID); ok {
+			trName = boundTr
+		}
+		if _, found := m.state.FindTrack(store.TempProject, trName); found != nil {
+			m.selectByName(store.TempProject, trName)
+			return
+		}
 		m.projectIdx = -1
 		m.trackIdx = 0
 		return
@@ -585,9 +613,9 @@ func (m *model) selectTemp() {
 }
 
 func (m *model) initFollowTarget() {
-	if bp, btr, ok := m.resolveLocalBinding(); ok {
-		m.mode = followLocal
-		m.selectLocal(bp, btr)
+	if bp, btr, ok := m.resolveGitBinding(); ok {
+		m.mode = followGit
+		m.selectGit(bp, btr)
 		m.clampSelection()
 		return
 	}
@@ -597,9 +625,9 @@ func (m *model) initFollowTarget() {
 }
 
 func (m *model) toggleFollowMode() {
-	bp, btr, hasLocal := m.resolveLocalBinding()
+	bp, btr, hasGit := m.resolveGitBinding()
 	switch m.mode {
-	case followLocal, followTemp:
+	case followGit, followTemp:
 		if m.state != nil && len(m.state.Projects) > 0 {
 			m.mode = followPinned
 			if m.projectIdx < 0 {
@@ -608,9 +636,9 @@ func (m *model) toggleFollowMode() {
 			}
 		}
 	case followPinned:
-		if hasLocal {
-			m.mode = followLocal
-			m.selectLocal(bp, btr)
+		if hasGit {
+			m.mode = followGit
+			m.selectGit(bp, btr)
 		} else {
 			m.mode = followTemp
 			m.selectTemp()
@@ -717,8 +745,8 @@ func (m model) renderEmpty(w, h int) string {
 
 func (m model) followBadge() string {
 	switch m.mode {
-	case followLocal:
-		return styleFollowOn.Render("● LOCAL")
+	case followGit:
+		return styleFollowOn.Render("● GIT")
 	case followTemp:
 		return styleFollowTemp.Render("● TEMP")
 	default:
@@ -933,7 +961,7 @@ func (m model) isProjectExpanded(projIdx int) bool {
 	if projIdx == m.projectIdx {
 		return true
 	}
-	if bp, _, ok := m.resolveLocalBinding(); ok {
+	if bp, _, ok := m.resolveGitBinding(); ok {
 		if bp == proj.Name {
 			return true
 		}

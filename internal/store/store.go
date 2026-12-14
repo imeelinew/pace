@@ -57,12 +57,13 @@ type Event struct {
 }
 
 type State struct {
-	Version       int               `json:"version"`
-	ActiveProject string            `json:"active_project,omitempty"`
-	ActiveTrack   string            `json:"active_track,omitempty"`
-	Bindings      map[string]string `json:"bindings,omitempty"` // absDir -> project
-	Projects      []Project         `json:"projects"`
-	LastEvent     *Event            `json:"last_event,omitempty"`
+	Version         int               `json:"version"`
+	ActiveProject   string            `json:"active_project,omitempty"`
+	ActiveTrack     string            `json:"active_track,omitempty"`
+	Bindings        map[string]string `json:"bindings,omitempty"`         // gitRoot -> project
+	SessionBindings map[string]string `json:"session_bindings,omitempty"` // sessionID -> temp track
+	Projects        []Project         `json:"projects"`
+	LastEvent       *Event            `json:"last_event,omitempty"`
 }
 
 type Store struct {
@@ -99,9 +100,10 @@ func Open(dir string) (*Store, error) {
 
 func NewEmptyState() *State {
 	return &State{
-		Version:  CurrentVersion,
-		Bindings: map[string]string{},
-		Projects: []Project{},
+		Version:         CurrentVersion,
+		Bindings:        map[string]string{},
+		SessionBindings: map[string]string{},
+		Projects:        []Project{},
 	}
 }
 
@@ -156,6 +158,9 @@ func (s *Store) readUnlocked() (*State, error) {
 	st.Version = CurrentVersion
 	if st.Bindings == nil {
 		st.Bindings = map[string]string{}
+	}
+	if st.SessionBindings == nil {
+		st.SessionBindings = map[string]string{}
 	}
 	if st.Projects == nil {
 		st.Projects = []Project{}
@@ -379,7 +384,69 @@ func (st *State) DefaultTrackForProject(projectName string) string {
 	return best.Name
 }
 
+// DefaultSessionID returns the current terminal/pane session identifier for isolated TEMP tracking.
+func DefaultSessionID() string {
+	if s := strings.TrimSpace(os.Getenv("PACE_SESSION")); s != "" {
+		return s
+	}
+	return strings.TrimSpace(os.Getenv("REX_BLOCK"))
+}
+
+// TempTrackForSession derives a short, stable, unique track slug under `temp` for a session ID.
+func TempTrackForSession(sessionID string) string {
+	s := strings.TrimSpace(sessionID)
+	if s == "" {
+		return TempTrack
+	}
+	if idx := strings.LastIndex(s, ":"); idx >= 0 {
+		s = s[idx+1:]
+	}
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			if b.Len() == 6 {
+				break
+			}
+		}
+	}
+	if b.Len() == 0 {
+		return TempTrack
+	}
+	return "s-" + b.String()
+}
+
+// LookupSessionTrack returns the bound temp track for sessionID, if any.
+func (st *State) LookupSessionTrack(sessionID string) (string, bool) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" || len(st.SessionBindings) == 0 {
+		return "", false
+	}
+	tr := strings.TrimSpace(st.SessionBindings[sessionID])
+	if tr == "" {
+		return "", false
+	}
+	return tr, true
+}
+
+// BindSession associates a session ID with a track inside the temp project.
+func (st *State) BindSession(sessionID, trackName string) {
+	sessionID = strings.TrimSpace(sessionID)
+	trackName = strings.TrimSpace(trackName)
+	if sessionID == "" || trackName == "" {
+		return
+	}
+	if st.SessionBindings == nil {
+		st.SessionBindings = map[string]string{}
+	}
+	st.SessionBindings[sessionID] = trackName
+}
+
 func (st *State) ResolveTarget(explicit, envTarget, cwd string) (project, track string, err error) {
+	return st.ResolveTargetForSession(explicit, envTarget, cwd, "")
+}
+
+func (st *State) ResolveTargetForSession(explicit, envTarget, cwd, sessionID string) (project, track string, err error) {
 	if explicit = strings.TrimSpace(explicit); explicit != "" {
 		if p, tr, ok := ParseTargetPair(explicit); ok {
 			return p, tr, nil
@@ -387,7 +454,7 @@ func (st *State) ResolveTarget(explicit, envTarget, cwd string) (project, track 
 		if strings.Contains(explicit, "/") {
 			return "", "", fmt.Errorf("invalid target %q: expected project/track", explicit)
 		}
-		// Single name: treat as track under bound project, or temp project if unbound.
+		// Single name: treat as track under git-bound project, or temp project if unbound.
 		if bp, ok := st.LookupBinding(cwd); ok {
 			return bp, explicit, nil
 		}
@@ -412,6 +479,13 @@ func (st *State) ResolveTarget(explicit, envTarget, cwd string) (project, track 
 			return bp, tr, nil
 		}
 		return bp, TempTrack, nil
+	}
+
+	if sessionID = strings.TrimSpace(sessionID); sessionID != "" {
+		if tr, ok := st.LookupSessionTrack(sessionID); ok {
+			return TempProject, tr, nil
+		}
+		return TempProject, TempTrackForSession(sessionID), nil
 	}
 
 	if tr := st.DefaultTrackForProject(TempProject); tr != "" {
@@ -513,31 +587,30 @@ func (st *State) RecordEvent(projectName, trackName string, todoID int, action s
 	}
 }
 
-// BindDir binds dir (or its enclosing git root, if inside a git repo) to projectName.
-// Binding at the project level lets the repo's TUI follow new tracks created in the same project
-// while staying isolated from other repositories.
+// BindDir binds the enclosing git repository root of dir to projectName (GIT mode).
+// Binding requires dir to be inside a git repository; non-git work stays in TEMP mode.
 func (st *State) BindDir(dir, projectName, trackName string) (string, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	gitRoot := FindGitRoot(filepath.Clean(abs))
+	if gitRoot == "" {
+		return "", errors.New("--bind requires a git repository (no .git found); omit --bind to use TEMP mode")
+	}
 	if trackName != "" {
 		if _, _, err := st.EnsureTrack(projectName, trackName); err != nil {
 			return "", err
 		}
 	}
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		return "", err
-	}
-	bound := filepath.Clean(abs)
-	if gitRoot := FindGitRoot(bound); gitRoot != "" {
-		bound = gitRoot
-	}
 	if st.Bindings == nil {
 		st.Bindings = map[string]string{}
 	}
-	st.Bindings[bound] = projectName
+	st.Bindings[gitRoot] = projectName
 	if trackName != "" {
 		st.RecordEvent(projectName, trackName, 0, "use")
 	}
-	return bound, nil
+	return gitRoot, nil
 }
 
 func (st *State) AddTodos(projectName, trackName string, rawTitles []string, startFirst, replace bool) ([]Todo, error) {
@@ -853,6 +926,13 @@ func (st *State) RemoveTrack(projectName, trackName string) error {
 			delete(st.Bindings, dir)
 		}
 	}
+	if projectName == TempProject {
+		for sid, boundTrack := range st.SessionBindings {
+			if boundTrack == trackName {
+				delete(st.SessionBindings, sid)
+			}
+		}
+	}
 	if st.ActiveProject == projectName && st.ActiveTrack == trackName {
 		st.ActiveProject = ""
 		st.ActiveTrack = ""
@@ -878,6 +958,9 @@ func (st *State) RemoveProject(projectName string) error {
 		if bound == projectName {
 			delete(st.Bindings, dir)
 		}
+	}
+	if projectName == TempProject {
+		st.SessionBindings = map[string]string{}
 	}
 	if st.ActiveProject == projectName {
 		st.ActiveProject = ""

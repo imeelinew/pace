@@ -147,30 +147,66 @@ func TestStoreLifecycleAndConcurrency(t *testing.T) {
 
 func TestResolveTargetDefaultsUnboundToTemp(t *testing.T) {
 	s := NewEmptyState()
+	repoRoot := filepath.Join(t.TempDir(), "repo-kit")
+	subDir := filepath.Join(repoRoot, "sub")
+	if err := os.MkdirAll(filepath.Join(repoRoot, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	_, _ = s.AddTodos("kit", "v1", []string{"[~] Repo task"}, true, false)
-	_, _ = s.BindDir("/tmp/repo-kit", "kit", "v1")
-
-	// Bound directory resolves to bound project
-	proj, tr, err := s.ResolveTarget("", "", "/tmp/repo-kit/sub")
-	if err != nil || proj != "kit" || tr != "v1" {
-		t.Fatalf("expected kit/v1 for bound dir, got %s/%s (err=%v)", proj, tr, err)
+	if _, err := s.BindDir(repoRoot, "kit", "v1"); err != nil {
+		t.Fatalf("bind git repo: %v", err)
 	}
 
-	// Unbound directory NEVER bleeds into kit; defaults to temp/default
-	proj, tr, err = s.ResolveTarget("", "", "/tmp/unbound-scratch")
+	// Non-git directory cannot be bound (--bind requires a git repository)
+	nonGitDir := t.TempDir()
+	if _, err := s.BindDir(nonGitDir, "scratch", "v1"); err == nil {
+		t.Fatalf("expected BindDir outside a git repo to fail")
+	}
+
+	// Bound git directory resolves to bound project
+	proj, tr, err := s.ResolveTarget("", "", subDir)
+	if err != nil || proj != "kit" || tr != "v1" {
+		t.Fatalf("expected kit/v1 for bound git dir, got %s/%s (err=%v)", proj, tr, err)
+	}
+
+	// Unbound directory NEVER bleeds into kit; defaults to temp/default without sessionID
+	proj, tr, err = s.ResolveTarget("", "", nonGitDir)
 	if err != nil || proj != TempProject || tr != TempTrack {
 		t.Fatalf("expected %s/%s for unbound dir, got %s/%s (err=%v)", TempProject, TempTrack, proj, tr, err)
 	}
 
+	// Independent sessions in non-git dir resolve to distinct temp tracks
+	projA, trA, err := s.ResolveTargetForSession("", "", nonGitDir, "block:aaaaaa-1111")
+	if err != nil || projA != TempProject || trA != "s-aaaaaa" {
+		t.Fatalf("expected temp/s-aaaaaa for session A, got %s/%s (err=%v)", projA, trA, err)
+	}
+	projB, trB, err := s.ResolveTargetForSession("", "", nonGitDir, "block:bbbbbb-2222")
+	if err != nil || projB != TempProject || trB != "s-bbbbbb" {
+		t.Fatalf("expected temp/s-bbbbbb for session B, got %s/%s (err=%v)", projB, trB, err)
+	}
+	s.BindSession("block:aaaaaa-1111", "ops-fix")
+	projA, trA, err = s.ResolveTargetForSession("", "", nonGitDir, "block:aaaaaa-1111")
+	if err != nil || projA != TempProject || trA != "ops-fix" {
+		t.Fatalf("expected bound session A track temp/ops-fix, got %s/%s (err=%v)", projA, trA, err)
+	}
+	// Session B remains completely unaffected
+	projB, trB, err = s.ResolveTargetForSession("", "", nonGitDir, "block:bbbbbb-2222")
+	if err != nil || projB != TempProject || trB != "s-bbbbbb" {
+		t.Fatalf("expected session B still temp/s-bbbbbb, got %s/%s (err=%v)", projB, trB, err)
+	}
+
 	// Single-name target in unbound directory maps under temp
-	proj, tr, err = s.ResolveTarget("quick-fix", "", "/tmp/unbound-scratch")
+	proj, tr, err = s.ResolveTarget("quick-fix", "", nonGitDir)
 	if err != nil || proj != TempProject || tr != "quick-fix" {
 		t.Fatalf("expected %s/quick-fix, got %s/%s (err=%v)", TempProject, proj, tr, err)
 	}
 
-	// Once temp has an active track, unbound directory follows temp's active track
+	// Once temp has an active track, unbound directory without sessionID follows temp's active track
 	_, _ = s.AddTodos(TempProject, "quick-fix", []string{"Check logs"}, true, false)
-	proj, tr, err = s.ResolveTarget("", "", "/tmp/unbound-scratch")
+	proj, tr, err = s.ResolveTarget("", "", nonGitDir)
 	if err != nil || proj != TempProject || tr != "quick-fix" {
 		t.Fatalf("expected %s/quick-fix, got %s/%s (err=%v)", TempProject, proj, tr, err)
 	}

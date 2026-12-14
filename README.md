@@ -64,27 +64,27 @@ pace status --json
 
 Supported inline prefixes in `pace plan`: `[x]`/`[X]`/`✓` (done), `[~]`/`[>]`/`●` (doing), `[!]`/`▲` (blocked), `[ ]`/`○` (todo).
 
-Target resolution order: explicit `project/track` (or `-t`), `PACE_TRACK`, longest-matching directory binding from `--bind`, then the `temp` project (`temp`'s active track or `temp/default`) so unbound directories stay isolated and never bleed into other repos. `--bind` resolves to the nearest ancestor `.git` root and binds it to the **project**, so parallel repos stay isolated while new tracks in the same repo auto-follow.
+Target resolution order: explicit `project/track` (or `-t`), `PACE_TRACK`, enclosing git repository binding from `--bind` (`GIT` mode), or an independent per-session track under `temp/` (`TEMP` mode, scoped by `PACE_SESSION` / `REX_BLOCK`). `--bind` requires a `.git` repository and binds the git root to the **project**, so parallel repos stay isolated while new tracks in the same repo auto-follow.
 
 ## TUI Modes & Keys
 
 Run `pace` with no arguments to open the read-only live HUD. It adapts automatically between a compact single-pane layout (`< 80` cols) and a sidebar + task list layout (`>= 80` cols).
 
-### Follow Modes
+### Modes
 
-- `● LOCAL` — Locked to the current working directory's bound project (or `PACE_TRACK`). Follows active tracks inside this project and ignores updates from other repos.
-- `● TEMP` — Used when the current directory has no local binding. Follows only the `temp` project and ignores updates from other repos; automatically upgrades to `● LOCAL` once `--bind` is run in this directory.
+- `● GIT` — Bound to a git repository (or `PACE_TRACK`). Follows active tracks inside this repository's project and ignores updates from other repos or temp sessions.
+- `● TEMP` — Used outside a bound git repository. Each session (e.g. each Rex pane opened with `pace open`) tracks its own independent track under `temp/` without colliding with other sessions or repos; automatically upgrades to `● GIT` once `--bind` is run inside a git repo.
 - `○ PINNED` — Fixed on a manually browsed project/track.
 
 ### Keys & Mouse
 
 | Input | Action |
 | --- | --- |
-| `↑` / `↓` | Switch track (crosses project boundaries) |
-| `tab` / `shift+tab` | Switch project |
+| `↑` / `↓` | Switch track (crosses project boundaries; skips collapsed archive tracks in wide mode) |
+| `tab` / `shift+tab` | Switch project (auto-expands collapsed project) |
 | Trackpad / mouse wheel | Smooth scroll task list or overflowing sidebar (2 lines per tick, lazygit-style) |
-| Left click | Select sidebar track/project, narrow project tab or `other:` track, toggle follow badge, or drag scrollbar |
-| `f` | Toggle follow (`LOCAL` / `TEMP`) vs `PINNED` |
+| Left click | Select sidebar track, expand/collapse project or completed tracks, click narrow project tab or `other:` track, toggle follow badge, or drag scrollbar |
+| `f` | Toggle follow (`GIT` / `TEMP`) vs `PINNED` |
 | `q` / `ctrl+c` | Quit |
 
 ## MCP Server
@@ -113,4 +113,5 @@ Example MCP client config:
 
 - `~/.pace/state.json` — Global JSON state (updated atomically via temp file + rename under `~/.pace/state.lock`).
 - `PACE_HOME` — Override the state directory (default `~/.pace`).
-- `PACE_TRACK` — Default `project/track` (or `project`) target for CLI commands, MCP calls, and TUI `LOCAL` mode.
+- `PACE_TRACK` — Default `project/track` (or `project`) target for CLI commands, MCP calls, and TUI.
+- `PACE_SESSION` — Optional explicit session ID for independent `TEMP` tracking (defaults to `REX_BLOCK` inside Rex).

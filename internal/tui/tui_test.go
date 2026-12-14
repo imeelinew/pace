@@ -2,6 +2,8 @@ package tui
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -9,6 +11,15 @@ import (
 
 	"github.com/imeelinew/pace/internal/store"
 )
+
+func mkGitDir(t *testing.T, name string) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), name)
+	if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
 
 func TestTUIRenderNarrowAndWide(t *testing.T) {
 	s := store.NewEmptyState()
@@ -44,18 +55,23 @@ func TestTUIRenderNarrowAndWide(t *testing.T) {
 	}
 }
 
-func TestTUITempModeIsolatesOtherReposAndAutoUpgradesOnBind(t *testing.T) {
+func TestTUITempModeIsolatesOtherReposAndSessionsAndAutoUpgradesOnBind(t *testing.T) {
 	s := store.NewEmptyState()
+	repoKit := mkGitDir(t, "repo-kit")
+	repoScratch := mkGitDir(t, "repo-scratch")
 	_, _ = s.AddTodos("kit", "v1", []string{"[~] Repo task"}, true, false)
-	_, _ = s.BindDir("/tmp/repo-kit", "kit", "v1")
+	if _, err := s.BindDir(repoKit, "kit", "v1"); err != nil {
+		t.Fatal(err)
+	}
 
-	// Open TUI in an unbound directory when no temp project exists yet.
+	// Open TUI with a dedicated sessionID when no temp track exists for this session yet.
 	m := model{
-		cwd:     "/tmp/scratch",
-		state:   s,
-		lastSeq: s.LastEvent.Seq,
-		width:   100,
-		height:  20,
+		cwd:       repoScratch,
+		sessionID: "block:aaa111-0000",
+		state:     s,
+		lastSeq:   s.LastEvent.Seq,
+		width:     100,
+		height:    20,
 	}
 	m.initFollowTarget()
 
@@ -80,25 +96,43 @@ func TestTUITempModeIsolatesOtherReposAndAutoUpgradesOnBind(t *testing.T) {
 		t.Fatalf("TEMP mode should not flash on unrelated repo update")
 	}
 
-	// Temp project updates -> TEMP mode follows and flashes.
-	_, _ = s.AddTodos(store.TempProject, store.TempTrack, []string{"[~] Scratch item"}, true, false)
+	// Another session's TEMP update -> must NOT jump or flash!
+	_, _ = s.AddTodos(store.TempProject, "s-bbb222", []string{"[~] Other session"}, true, false)
+	s.BindSession("block:bbb222-9999", "s-bbb222")
+	nextM, _ = m.Update(stateReloadMsg{state: s})
+	m = nextM.(model)
+	if proj, _ := m.currentSelection(); proj != nil {
+		t.Fatalf("TEMP session A leaked into other session's track")
+	}
+	if m.flashActive {
+		t.Fatalf("TEMP session A should not flash on session B update")
+	}
+
+	// Own session's TEMP update -> follows and flashes!
+	_, _ = s.AddTodos(store.TempProject, "s-aaa111", []string{"[~] Scratch item"}, true, false)
+	s.BindSession("block:aaa111-0000", "s-aaa111")
 	nextM, _ = m.Update(stateReloadMsg{state: s})
 	m = nextM.(model)
 	proj, tr := m.currentSelection()
-	if proj == nil || tr == nil || proj.Name != store.TempProject || tr.Name != store.TempTrack {
-		t.Fatalf("expected temp/default, got %v/%v", proj, tr)
+	if proj == nil || tr == nil || proj.Name != store.TempProject || tr.Name != "s-aaa111" {
+		t.Fatalf("expected temp/s-aaa111, got %v/%v", proj, tr)
 	}
 	if !m.flashActive {
-		t.Fatalf("expected flash on temp update")
+		t.Fatalf("expected flash on own temp session update")
 	}
 
-	// Binding cwd auto-upgrades from TEMP to LOCAL.
+	// Binding cwd's git repo auto-upgrades from TEMP to GIT.
 	_, _ = s.AddTodos("scratch", "main", []string{"[~] Real work"}, true, false)
-	_, _ = s.BindDir("/tmp/scratch", "scratch", "main")
+	if _, err := s.BindDir(repoScratch, "scratch", "main"); err != nil {
+		t.Fatal(err)
+	}
 	nextM, _ = m.Update(stateReloadMsg{state: s})
 	m = nextM.(model)
-	if m.mode != followLocal {
-		t.Fatalf("expected auto-upgrade to followLocal, got %v", m.mode)
+	if m.mode != followGit {
+		t.Fatalf("expected auto-upgrade to followGit, got %v", m.mode)
+	}
+	if view := m.View(); !strings.Contains(view, "● GIT") {
+		t.Fatalf("expected ● GIT badge after auto-upgrade, got:\n%s", view)
 	}
 	proj, tr = m.currentSelection()
 	if proj == nil || tr == nil || proj.Name != "scratch" || tr.Name != "main" {
@@ -108,13 +142,16 @@ func TestTUITempModeIsolatesOtherReposAndAutoUpgradesOnBind(t *testing.T) {
 
 func TestTUIKeybindingsUpDownCrossProjectsAndTab(t *testing.T) {
 	s := store.NewEmptyState()
+	repoKit := mkGitDir(t, "repo-kit")
 	_, _ = s.AddTodos("kit", "a", []string{"Task A"}, false, false)
 	_, _ = s.AddTodos("kit", "b", []string{"Task B"}, false, false)
 	_, _ = s.AddTodos("work", "c", []string{"Task C"}, false, false)
-	_, _ = s.BindDir("/tmp/repo-kit", "kit", "a")
+	if _, err := s.BindDir(repoKit, "kit", "a"); err != nil {
+		t.Fatal(err)
+	}
 
 	m := model{
-		cwd:     "/tmp/repo-kit",
+		cwd:     repoKit,
 		state:   s,
 		lastSeq: s.LastEvent.Seq,
 		width:   100,
@@ -164,25 +201,31 @@ func TestTUIKeybindingsUpDownCrossProjectsAndTab(t *testing.T) {
 		t.Fatalf("removed keys should not move selection, got %s/%s", proj.Name, tr.Name)
 	}
 
-	// 'f' returns from PINNED back to LOCAL
+	// 'f' returns from PINNED back to GIT
 	sendKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'f'}})
 	proj, tr = m.currentSelection()
-	if m.mode != followLocal || proj.Name != "kit" || tr.Name != "a" {
-		t.Fatalf("expected f to return to followLocal kit/a, got %s/%s (%v)", proj.Name, tr.Name, m.mode)
+	if m.mode != followGit || proj.Name != "kit" || tr.Name != "a" {
+		t.Fatalf("expected f to return to followGit kit/a, got %s/%s (%v)", proj.Name, tr.Name, m.mode)
 	}
 }
 
-func TestTUILocalProjectFollowsNewTracksAndIgnoresOtherRepos(t *testing.T) {
+func TestTUIGitProjectFollowsNewTracksAndIgnoresOtherRepos(t *testing.T) {
 	s := store.NewEmptyState()
+	repoKit := mkGitDir(t, "repo-kit")
+	repoMini := mkGitDir(t, "repo-miniapp")
 	_, _ = s.AddTodos("kit", "settings-redesign", []string{"[~] 重构设置页"}, true, false)
-	_, _ = s.BindDir("/tmp/repo-kit", "kit", "settings-redesign")
+	if _, err := s.BindDir(repoKit, "kit", "settings-redesign"); err != nil {
+		t.Fatal(err)
+	}
 	// Another repo becomes globally active
 	_, _ = s.AddTodos("work", "miniapp", []string{"[~] 联调小程序"}, true, false)
-	_, _ = s.BindDir("/tmp/repo-miniapp", "work", "miniapp")
+	if _, err := s.BindDir(repoMini, "work", "miniapp"); err != nil {
+		t.Fatal(err)
+	}
 
-	// Open TUI inside /tmp/repo-kit/Sources
+	// Open TUI inside repoKit/Sources
 	m := model{
-		cwd:     "/tmp/repo-kit/Sources",
+		cwd:     filepath.Join(repoKit, "Sources"),
 		state:   s,
 		lastSeq: s.LastEvent.Seq,
 		width:   60,
@@ -190,8 +233,8 @@ func TestTUILocalProjectFollowsNewTracksAndIgnoresOtherRepos(t *testing.T) {
 	}
 	m.initFollowTarget()
 
-	if m.mode != followLocal {
-		t.Fatalf("expected followLocal mode, got %v", m.mode)
+	if m.mode != followGit {
+		t.Fatalf("expected followGit mode, got %v", m.mode)
 	}
 	proj, tr := m.currentSelection()
 	if proj == nil || tr == nil || proj.Name != "kit" || tr.Name != "settings-redesign" {
@@ -299,17 +342,20 @@ func TestMouseWheelScrollAndClamping(t *testing.T) {
 
 func TestMouseClicksWideAndNarrowAndSidebarScroll(t *testing.T) {
 	s := store.NewEmptyState()
+	repoWeb := mkGitDir(t, "repo-web")
 	_, _ = s.AddTodos("web", "auth", []string{
 		"[~] Active",
 		"[x] D1", "[x] D2", "[x] D3", "[x] D4", "[x] D5", "[x] D6",
 	}, false, false)
 	_, _ = s.AddTodos("web", "billing", []string{"[~] Stripe"}, false, false)
 	_, _ = s.AddTodos("api", "v2", []string{"[~] GraphQL"}, false, false)
-	_, _ = s.BindDir("/tmp/repo-web", "web", "auth")
+	if _, err := s.BindDir(repoWeb, "web", "auth"); err != nil {
+		t.Fatal(err)
+	}
 
 	// Wide mode tests: all done items render without collapsing, sidebar click, badge click
 	m := model{
-		cwd:     "/tmp/repo-web",
+		cwd:     repoWeb,
 		state:   s,
 		lastSeq: s.LastEvent.Seq,
 		width:   100,
@@ -342,12 +388,12 @@ func TestMouseClicksWideAndNarrowAndSidebarScroll(t *testing.T) {
 		t.Fatalf("expected sidebar click to select api/v2 (pinned), got %s/%s (%v)", proj.Name, tr.Name, m.mode)
 	}
 
-	// Click follow badge on top bar to return to LOCAL (web/auth)
+	// Click follow badge on top bar to return to GIT (web/auth)
 	nextM, _ = m.Update(tea.MouseMsg{X: 1 + box.innerW - 2, Y: 0, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
 	m = nextM.(model)
 	proj, tr = m.currentSelection()
-	if m.mode != followLocal || proj.Name != "web" || tr.Name != "auth" {
-		t.Fatalf("expected badge click to return to LOCAL web/auth, got %s/%s (%v)", proj.Name, tr.Name, m.mode)
+	if m.mode != followGit || proj.Name != "web" || tr.Name != "auth" {
+		t.Fatalf("expected badge click to return to GIT web/auth, got %s/%s (%v)", proj.Name, tr.Name, m.mode)
 	}
 
 	// Narrow mode tests: project tab click & "other:" track click
@@ -401,8 +447,11 @@ func TestMouseClicksWideAndNarrowAndSidebarScroll(t *testing.T) {
 
 func TestSidebarAutoCollapseAndToggle(t *testing.T) {
 	s := store.NewEmptyState()
+	repoPace := mkGitDir(t, "repo-pace")
 	_, _ = s.AddTodos("pace", "init", []string{"[x] Done"}, false, false)
-	_, _ = s.BindDir("/tmp/repo-pace", "pace", "init")
+	if _, err := s.BindDir(repoPace, "pace", "init"); err != nil {
+		t.Fatal(err)
+	}
 	_, _ = s.AddTodos("work", "miniapp", []string{"[!] Blocked task"}, false, false)
 	for i := 1; i <= 6; i++ {
 		_, _ = s.AddTodos("kit", fmt.Sprintf("old-%d", i), []string{"[x] Shipped"}, false, false)
@@ -414,7 +463,7 @@ func TestSidebarAutoCollapseAndToggle(t *testing.T) {
 	}
 
 	m := model{
-		cwd:     "/tmp/repo-pace",
+		cwd:     repoPace,
 		state:   s,
 		lastSeq: s.LastEvent.Seq,
 		width:   110,

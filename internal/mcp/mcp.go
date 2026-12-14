@@ -197,13 +197,13 @@ func listTools() []toolDef {
 		},
 		{
 			Name:        "pace_open",
-			Description: "Idempotently open the live pace TUI HUD in a Rex side pane beside the current pane.",
+			Description: "Idempotently open the live pace TUI HUD in the current Rex tab (never opens a duplicate or to the right of the agent pane; prefers left panels and top over bottom).",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"direction": map[string]any{
 						"type": "string",
-						"enum": []string{"right", "left", "above", "below"},
+						"enum": []string{"left", "above", "below"},
 					},
 					"ratio": map[string]any{
 						"type":        "integer",
@@ -255,6 +255,7 @@ func envTarget() string {
 func dispatchTool(st *store.Store, name string, rawArgs json.RawMessage) (string, error) {
 	cwd, _ := os.Getwd()
 	envT := envTarget()
+	sessionID := store.DefaultSessionID()
 
 	switch name {
 	case "pace_status":
@@ -267,7 +268,7 @@ func dispatchTool(st *store.Store, name string, rawArgs json.RawMessage) (string
 			return "", err
 		}
 		if strings.TrimSpace(args.Target) != "" {
-			proj, track, err := s.ResolveTarget(args.Target, envT, cwd)
+			proj, track, err := s.ResolveTargetForSession(args.Target, envT, cwd, sessionID)
 			if err != nil {
 				return "", err
 			}
@@ -284,7 +285,7 @@ func dispatchTool(st *store.Store, name string, rawArgs json.RawMessage) (string
 				fmt.Fprintf(&b, "  %s (%d/%d)\n", tr.Name, done, len(tr.Todos))
 			}
 		}
-		if proj, track, err := s.ResolveTarget("", envT, cwd); err == nil {
+		if proj, track, err := s.ResolveTargetForSession("", envT, cwd, sessionID); err == nil {
 			if _, tr := s.FindTrack(proj, track); tr != nil {
 				b.WriteString("\n")
 				b.WriteString(s.FormatCompact(proj, track))
@@ -306,12 +307,15 @@ func dispatchTool(st *store.Store, name string, rawArgs json.RawMessage) (string
 		var proj, track string
 		updated, err := st.Update(func(s *store.State) error {
 			var err error
-			proj, track, err = s.ResolveTarget(args.Target, envT, cwd)
+			proj, track, err = s.ResolveTargetForSession(args.Target, envT, cwd, sessionID)
 			if err != nil {
 				return err
 			}
 			if _, err = s.AddTodos(proj, track, args.Titles, args.StartFirst, args.Replace); err != nil {
 				return err
+			}
+			if proj == store.TempProject && sessionID != "" {
+				s.BindSession(sessionID, track)
 			}
 			if args.Bind && cwd != "" {
 				_, err = s.BindDir(cwd, proj, track)
@@ -338,7 +342,7 @@ func dispatchTool(st *store.Store, name string, rawArgs json.RawMessage) (string
 		var proj, track string
 		updated, err := st.Update(func(s *store.State) error {
 			var err error
-			proj, track, err = s.ResolveTarget(args.Target, envT, cwd)
+			proj, track, err = s.ResolveTargetForSession(args.Target, envT, cwd, sessionID)
 			if err != nil {
 				return err
 			}
@@ -347,6 +351,9 @@ func dispatchTool(st *store.Store, name string, rawArgs json.RawMessage) (string
 				_, _, err = s.AdvanceNext(proj, track)
 			case "add":
 				_, err = s.AddTodos(proj, track, []string{args.Title}, false, false)
+				if err == nil && proj == store.TempProject && sessionID != "" {
+					s.BindSession(sessionID, track)
+				}
 			case "doing":
 				_, _, err = s.SetStatus(proj, track, args.IDs, store.StatusDoing, false)
 			case "block":
